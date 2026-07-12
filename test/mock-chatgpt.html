@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="branchboard-platform" content="chatgpt" />
+  <title>Mock ChatGPT — Branchboard test page</title>
+  <style>
+    body { font-family: sans-serif; max-width: 700px; margin: 20px auto; }
+    article { border: 1px solid #ccc; border-radius: 8px; padding: 8px; margin: 8px 0; }
+    [data-message-author-role="user"] { color: #2563eb; }
+    #prompt-textarea { border: 2px solid #888; border-radius: 8px; min-height: 40px; padding: 8px; }
+    [data-testid="stop-button"] { background: #c00; color: #fff; }
+  </style>
+</head>
+<body>
+  <main>
+    <div id="thread"></div>
+    <form><div id="prompt-textarea" contenteditable="true"></div></form>
+  </main>
+  <script>
+    // Simulates ChatGPT's DOM behaviors that Branchboard must survive:
+    // streaming replies, "Thinking" placeholder text, collapsible
+    // thought-process blocks, edit boxes replacing user turns, and
+    // progressive re-renders when switching branches.
+    const thread = document.getElementById('thread');
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const esc = (s) => { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; };
+
+    let stopBtn = null;
+    const showStop = () => {
+      if (stopBtn) return;
+      stopBtn = document.createElement('button');
+      stopBtn.setAttribute('data-testid', 'stop-button');
+      stopBtn.textContent = 'Stop';
+      document.body.appendChild(stopBtn);
+    };
+    const hideStop = () => { stopBtn?.remove(); stopBtn = null; };
+
+    function addTurn(role, html) {
+      const article = document.createElement('article');
+      const msg = document.createElement('div');
+      msg.setAttribute('data-message-author-role', role);
+      msg.innerHTML = html;
+      article.appendChild(msg);
+      thread.appendChild(article);
+      return msg;
+    }
+
+    window.sim = {
+      // User sends a prompt; assistant shows "Thinking", then streams a reply.
+      async send(userText, replyText, { thinkMs = 1200, withThinkingBlock = false } = {}) {
+        addTurn('user', esc(userText));
+        showStop();
+        const msg = addTurn('assistant', 'Thinking');
+        await sleep(thinkMs);
+        for (const frac of [0.33, 0.66, 1]) {
+          msg.textContent = replyText.slice(0, Math.ceil(replyText.length * frac));
+          await sleep(400);
+        }
+        if (withThinkingBlock) {
+          msg.innerHTML =
+            '<div class="tblock"><button aria-expanded="false">Thought for 3s</button>' +
+            '<div>SECRET REASONING must never be captured</div></div>' +
+            '<div>' + esc(replyText) + '</div>';
+        }
+        hideStop();
+      },
+
+      // Open the edit box on the Nth user turn (its content is REPLACED by a
+      // textarea, like ChatGPT), keep it open, then commit: truncate the
+      // thread from that turn and regenerate — i.e. create a branch.
+      async edit(userTurnIndex, newText, replyText, { openMs = 3000 } = {}) {
+        const turns = [...document.querySelectorAll('[data-message-author-role="user"]')];
+        const article = turns[userTurnIndex].closest('article');
+        article.innerHTML = '<textarea>' + esc(newText) + '</textarea>';
+        await sleep(openMs); // the window in which the old bug corrupted the tree
+        let n = article;
+        const doomed = [];
+        while (n) { doomed.push(n); n = n.nextElementSibling; }
+        doomed.forEach((e) => e.remove());
+        await window.sim.send(newText, replyText, { thinkMs: 600 });
+      },
+
+      // Capture the current thread so a branch can be restored later.
+      snapshotThread() {
+        return [...document.querySelectorAll('[data-message-author-role]')].map((el) => ({
+          role: el.getAttribute('data-message-author-role'),
+          text: el.innerText,
+        }));
+      },
+
+      // Simulate switching branches: clear and progressively re-render, slow
+      // enough that naive capture would see several partial threads.
+      async replaceThread(msgs, { stepMs = 1000 } = {}) {
+        thread.innerHTML = '';
+        for (const m of msgs) {
+          addTurn(m.role, esc(m.text));
+          await sleep(stepMs);
+        }
+      },
+    };
+  </script>
+</body>
+</html>

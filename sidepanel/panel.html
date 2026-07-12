@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Branchboard</title>
+  <link rel="stylesheet" href="panel.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">🌿 Branchboard</div>
+    <select id="convSelect" title="Choose a conversation"></select>
+    <button id="deleteConvBtn" class="icon-btn" title="Forget this conversation">🗑</button>
+  </header>
+
+  <div id="factBanner" class="fact-banner hidden">
+    <span id="factBannerText"></span>
+    <button id="reviewClaimsBtn">Review</button>
+  </div>
+
+  <main id="main">
+    <div id="emptyState" class="empty-state">
+      <h2>No conversation yet</h2>
+      <p>Open <strong>ChatGPT</strong>, <strong>Claude</strong> or <strong>Grok</strong> in a tab
+      and start (or scroll through) a chat. Branchboard will map it here automatically.</p>
+      <p class="hint">Tip: when you <em>edit a prompt</em> or <em>regenerate a reply</em> on those
+      sites, a new branch appears in this tree.</p>
+    </div>
+    <div id="tree" class="tree"></div>
+  </main>
+
+  <section id="detail" class="detail hidden">
+    <div class="detail-header">
+      <span id="detailRole" class="role-badge"></span>
+      <button id="closeDetailBtn" class="icon-btn" title="Close">✕</button>
+    </div>
+    <div id="contextReminder" class="context-reminder"></div>
+    <div id="detailText" class="detail-text"></div>
+    <div id="detailClaims" class="detail-claims"></div>
+    <div class="detail-actions">
+      <button id="locateBtn">📍 Find on page</button>
+      <button id="compareBtn">⚖ Compare</button>
+      <button id="migrateBtn">⇄ Send to another model</button>
+      <button id="copyBtn">⧉ Copy</button>
+    </div>
+  </section>
+
+  <div id="compareTray" class="compare-tray hidden">
+    <span id="compareTrayText"></span>
+    <button id="runCompareBtn">Compare</button>
+    <button id="clearCompareBtn" class="ghost">Clear</button>
+  </div>
+
+  <footer>
+    <details>
+      <summary>✏️ Insert a prompt into the current chat</summary>
+      <textarea id="insertText" rows="3"
+        placeholder="Type a prompt here, then place it in the chat box on the site — you press send."></textarea>
+      <button id="insertBtn">Place in chat box</button>
+    </details>
+  </footer>
+
+  <!-- Overlays -->
+  <div id="overlay" class="overlay hidden">
+    <div class="overlay-card">
+      <div class="overlay-header">
+        <h2 id="overlayTitle"></h2>
+        <button id="closeOverlayBtn" class="icon-btn">✕</button>
+      </div>
+      <div id="overlayBody" class="overlay-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="panel.js"></script>
+</body>
+</html>
