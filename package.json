@@ -1,0 +1,13 @@
+{
+  "name": "branchtree",
+  "version": "0.2.0",
+  "description": "BranchTree — a zero-setup Chrome extension that overlays a live map of your ChatGPT / Claude / Grok conversation branches on the page itself.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test:e2e": "node test/e2e.mjs"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^24.43.1"
+  }
+}

@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="branchtree-platform" content="chatgpt" />
+  <title>Mock ChatGPT — BranchTree test page</title>
+  <style>
+    body { font-family: sans-serif; max-width: 700px; margin: 20px auto; }
+    article { border: 1px solid #ccc; border-radius: 8px; padding: 8px; margin: 8px 0; }
+    [data-message-author-role="user"] { color: #2563eb; }
+    #prompt-textarea { border: 2px solid #888; border-radius: 8px; min-height: 40px; padding: 8px; }
+    [data-testid="stop-button"] { background: #c00; color: #fff; }
+    .branch-nav { display: inline-flex; gap: 6px; align-items: center; margin-top: 6px; color: #555; }
+    .branch-nav button { min-width: 24px; }
+    .branch-nav button:disabled { opacity: 0.4; }
+  </style>
+</head>
+<body>
+  <main>
+    <div id="thread"></div>
+    <form><div id="prompt-textarea" contenteditable="true"></div></form>
+  </main>
+  <script>
+    // Extends dev0's mock: same DOM behaviors BranchTree must survive
+    // (streaming replies, "Thinking" placeholders, thought-process blocks,
+    // edit boxes replacing user turns, progressive re-renders) PLUS a real
+    // internal branch tree with working `<  n/m  >` arrows, so the
+    // click-a-node → page-switches-branch behavior can be exercised without
+    // touching chatgpt.com.
+    const threadEl = document.getElementById('thread');
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const esc = (s) => { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; };
+
+    let stopBtn = null;
+    const showStop = () => {
+      if (stopBtn) return;
+      stopBtn = document.createElement('button');
+      stopBtn.setAttribute('data-testid', 'stop-button');
+      stopBtn.textContent = 'Stop';
+      document.body.appendChild(stopBtn);
+    };
+    const hideStop = () => { stopBtn?.remove(); stopBtn = null; };
+
+    // --- the mock's own conversation tree (what ChatGPT keeps server-side) --
+    const ROOT = { id: 'ROOT', children: [], activeChild: null };
+    let nextId = 1;
+    const makeNode = (role, text, parent) => {
+      const n = { id: 'm' + nextId++, role, text, parent, children: [], activeChild: null };
+      parent.children.push(n);
+      parent.activeChild = n;
+      return n;
+    };
+    const currentPath = () => {
+      const path = [];
+      let cur = ROOT.activeChild;
+      while (cur) { path.push(cur); cur = cur.activeChild; }
+      return path;
+    };
+    const currentLeaf = () => currentPath().at(-1) || ROOT;
+
+    // --- rendering --------------------------------------------------------
+    function renderTurn(node) {
+      const article = document.createElement('article');
+      article.dataset.mockId = node.id;
+      const msg = document.createElement('div');
+      msg.setAttribute('data-message-author-role', node.role);
+      msg.innerHTML = node.html || esc(node.text);
+      article.appendChild(msg);
+      const siblings = node.parent.children;
+      if (siblings.length > 1) {
+        const idx = siblings.indexOf(node) + 1;
+        const nav = document.createElement('div');
+        nav.className = 'branch-nav';
+        const prev = document.createElement('button');
+        prev.setAttribute('aria-label', 'Previous response');
+        prev.textContent = '‹';
+        prev.disabled = idx === 1;
+        prev.onclick = () => switchSibling(node, -1);
+        const counter = document.createElement('span');
+        counter.className = 'counter';
+        counter.textContent = idx + '/' + siblings.length;
+        const next = document.createElement('button');
+        next.setAttribute('aria-label', 'Next response');
+        next.textContent = '›';
+        next.disabled = idx === siblings.length;
+        next.onclick = () => switchSibling(node, +1);
+        nav.append(prev, counter, next);
+        article.appendChild(nav);
+      }
+      threadEl.appendChild(article);
+      return msg;
+    }
+
+    // Switching branches re-renders the thread progressively — slow enough
+    // that a naive capture would see several partial threads.
+    let renderRun = 0;
+    async function renderThread({ progressive = false, stepMs = 300 } = {}) {
+      const run = ++renderRun;
+      threadEl.innerHTML = '';
+      for (const node of currentPath()) {
+        if (run !== renderRun) return; // superseded by a newer render
+        renderTurn(node);
+        if (progressive) await sleep(stepMs);
+      }
+    }
+
+    function switchSibling(node, delta) {
+      const siblings = node.parent.children;
+      const idx = siblings.indexOf(node) + delta;
+      if (idx < 0 || idx >= siblings.length) return;
+      node.parent.activeChild = siblings[idx];
+      renderThread({ progressive: true, stepMs: 300 });
+    }
+
+    async function streamReply(replyText, { thinkMs = 1200, withThinkingBlock = false } = {}) {
+      showStop();
+      const node = makeNode('assistant', replyText, currentLeaf());
+      node.text = replyText;
+      const msg = renderTurn(node);
+      msg.textContent = 'Thinking';
+      await sleep(thinkMs);
+      for (const frac of [0.33, 0.66, 1]) {
+        msg.textContent = replyText.slice(0, Math.ceil(replyText.length * frac));
+        await sleep(400);
+      }
+      if (withThinkingBlock) {
+        node.html =
+          '<div class="tblock"><button aria-expanded="false">Thought for 3s</button>' +
+          '<div>SECRET REASONING must never be captured</div></div>' +
+          '<div>' + esc(replyText) + '</div>';
+        msg.innerHTML = node.html;
+      }
+      hideStop();
+    }
+
+    window.sim = {
+      // User sends a prompt; assistant shows "Thinking", then streams a reply.
+      async send(userText, replyText, opts = {}) {
+        const user = makeNode('user', userText, currentLeaf());
+        renderTurn(user);
+        await streamReply(replyText, opts);
+      },
+
+      // Open the edit box on the Nth user turn of the visible thread (its
+      // content is REPLACED by a textarea, like ChatGPT), keep it open, then
+      // commit: the edited prompt becomes a SIBLING of the original — a real
+      // branch the arrows can flip between.
+      async edit(userTurnIndex, newText, replyText, { openMs = 3000 } = {}) {
+        const turns = [...document.querySelectorAll('[data-message-author-role="user"]')];
+        const article = turns[userTurnIndex].closest('article');
+        const original = currentPath().find((n) => n.id === article.dataset.mockId);
+        article.innerHTML = '<textarea>' + esc(newText) + '</textarea>';
+        await sleep(openMs); // the window in which the old bug corrupted the tree
+        const edited = makeNode('user', newText, original.parent); // sibling!
+        await renderThread();
+        await streamReply(replyText, { thinkMs: 600 });
+      },
+
+      // Regenerate the last reply: the new answer becomes a sibling of it.
+      async regenerate(replyText, opts = {}) {
+        const leaf = currentLeaf();
+        const parent = leaf.role === 'assistant' ? leaf.parent : leaf;
+        parent.activeChild = null;
+        await renderThread();
+        await streamReply(replyText, { thinkMs: 500, ...opts });
+      },
+
+      // Flip the arrows on the Nth visible turn that has them (test helper —
+      // the extension clicks the buttons itself; this is for setup only).
+      async showSibling(turnMockId, siblingIndex) {
+        const path = currentPath();
+        const node = path.find((n) => n.id === turnMockId);
+        node.parent.activeChild = node.parent.children[siblingIndex];
+        await renderThread({ progressive: true, stepMs: 300 });
+      },
+
+      // Capture the visible thread so tests can assert against it.
+      snapshotThread() {
+        return [...document.querySelectorAll('[data-message-author-role]')].map((el) => ({
+          role: el.getAttribute('data-message-author-role'),
+          text: el.innerText,
+        }));
+      },
+
+      // dev0 compatibility: progressively render an arbitrary thread. Imports
+      // the messages as a fresh linear conversation (the internal tree is
+      // reset — dev0's tests used this to simulate branch switching before
+      // the mock had real arrows).
+      async replaceThread(msgs, { stepMs = 1000 } = {}) {
+        ROOT.children.length = 0;
+        ROOT.activeChild = null;
+        threadEl.innerHTML = '';
+        for (const m of msgs) {
+          const node = makeNode(m.role, m.text, currentLeaf());
+          renderTurn(node);
+          await sleep(stepMs);
+        }
+      },
+    };
+  </script>
+</body>
+</html>

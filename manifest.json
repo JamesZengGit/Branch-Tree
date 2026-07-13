@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "BranchTree — Conversation Map",
+  "version": "0.2.0",
+  "description": "A little map of your ChatGPT, Claude or Grok conversation. See every path you've tried, hop between them, and tidy away the ones you're done with. Nothing to set up.",
+  "minimum_chrome_version": "114",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://chatgpt.com/*",
+    "https://chat.openai.com/*",
+    "https://claude.ai/*",
+    "https://grok.com/*",
+    "https://x.com/i/grok*"
+  ],
+  "background": {
+    "service_worker": "background/service-worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://claude.ai/*",
+        "https://grok.com/*",
+        "https://x.com/i/grok*"
+      ],
+      "js": [
+        "content/tree.js",
+        "content/heuristics.js",
+        "content/adapters.js",
+        "content/navigate.js",
+        "content/overlay.js",
+        "content/main.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "Show / hide the BranchTree map"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
