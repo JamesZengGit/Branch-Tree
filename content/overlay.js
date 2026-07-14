@@ -192,6 +192,14 @@
     .dialog p { margin: 0 0 12px; color: #c9d4cd; line-height: 1.45; }
     .dialog .row { display: flex; gap: 8px; justify-content: flex-end; }
     .danger { background: #7a2e2e !important; border-color: #a04040 !important; }
+    .dialog label.opt { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0 6px; cursor: pointer; }
+    .dialog label.opt b { font-size: 12px; }
+    .dialog .fine { font-size: 10.5px; color: #a8b3ac; margin: 4px 0 10px; line-height: 1.4; }
+    .dialog input.key {
+      width: 100%; padding: 6px 8px; margin: 2px 0 10px;
+      background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.22);
+      border-radius: 8px; color: #eef2ef; font-size: 11px;
+    }
   `;
 
   // ---------------------------------------------------------------------------
@@ -295,6 +303,25 @@
   const roleLabel = (state, node) =>
     node.role === 'user' ? 'You' : H().PLATFORM_NAMES[state.platform] || 'Reply';
 
+  /**
+   * Optionally upgrade a heuristic paragraph with an LLM-written one (only
+   * when the user opted in with their own key). The heuristic text is already
+   * on screen; this swaps it if/when a better one arrives. `apply` receives
+   * the text and must tolerate the card having been re-rendered meanwhile.
+   */
+  function upgradeParagraph(state, kind, nodeId, holder, apply) {
+    if (!BT.llm?.enabled()) return;
+    const done = (text) => {
+      apply(text);
+      holder.dataset.ai = '1';
+      holder.title = 'Summarized with your AI key';
+    };
+    const cached = BT.llm.paragraph(kind, state, nodeId, (text) => {
+      if (holder.isConnected) done(text);
+    });
+    if (cached) done(cached);
+  }
+
   function buildCard(state, node, mode, activeSet, tailId, isVisualLeaf) {
     const isStub = mode === 'stub';
     const card = el('div', {
@@ -374,9 +401,13 @@
     // Body: a stub always describes its hidden subtree; a full card obeys the
     // per-node toggle between the raw text and the context paragraph.
     if (isStub) {
-      card.appendChild(el('div', { class: 'body ctx', text: H().foldedContext(state, node.id) }));
+      const body = el('div', { class: 'body ctx', text: H().foldedContext(state, node.id) });
+      card.appendChild(body);
+      upgradeParagraph(state, 'stub', node.id, body, (t) => (body.textContent = t));
     } else if ((view.nodeToggles.get(node.id) || 'prompt') === 'context') {
-      card.appendChild(el('div', { class: 'body ctx', text: H().nodeContext(state, node.id) }));
+      const body = el('div', { class: 'body ctx', text: H().nodeContext(state, node.id) });
+      card.appendChild(body);
+      upgradeParagraph(state, 'node', node.id, body, (t) => (body.textContent = t));
     } else {
       card.appendChild(el('div', { class: 'body', text: H().trunc(node.text, 220) }));
     }
@@ -385,8 +416,10 @@
     if (!isStub && isVisualLeaf) {
       const ctx = el('div', { class: 'leafctx' });
       ctx.appendChild(el('b', { text: 'Where this thread stands' }));
-      ctx.appendChild(document.createTextNode(H().branchContext(state, node.id)));
+      const textNode = document.createTextNode(H().branchContext(state, node.id));
+      ctx.appendChild(textNode);
       card.appendChild(ctx);
+      upgradeParagraph(state, 'branch', node.id, ctx, (t) => (textNode.textContent = t));
     }
     return card;
   }
@@ -570,9 +603,11 @@
     );
     for (const id of ids) {
       if (!state.nodes[id]) continue;
+      const note = el('div', { class: 'stash-note', text: H().foldedContext(state, id) });
+      upgradeParagraph(state, 'stub', id, note, (t) => (note.textContent = t));
       const info = el('div', { class: 'stash-info' }, [
         el('div', { class: 'stash-label', text: H().branchLabel(state, id) }),
-        el('div', { class: 'stash-note', text: H().foldedContext(state, id) }),
+        note,
         el('div', {
           class: 'stash-tag',
           text: `Cancelled ${H().timeAgo(state.stashed[id]?.at) || ''}`,
@@ -626,6 +661,71 @@
   function closeDialog() {
     ui.panel.querySelector('.dialog-scrim')?.remove();
     if (!ui.toasts.childElementCount) ui.panel.classList.remove('awake');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Settings: the optional bring-your-own-key summaries (off by default)
+  // ---------------------------------------------------------------------------
+
+  function openSettings() {
+    closeDialog();
+    const cfg = BT.llm?.getConfig() || {};
+    const enable = el('input', { type: 'checkbox', 'data-testid': 'bt-llm-enable' });
+    enable.checked = !!cfg.enabled;
+    const key = el('input', {
+      class: 'key',
+      type: 'password',
+      placeholder: 'Paste your OpenAI key (sk-…)',
+      'data-testid': 'bt-llm-key',
+      autocomplete: 'off',
+    });
+    key.value = cfg.apiKey || '';
+
+    const scrim = el('div', { class: 'dialog-scrim' });
+    scrim.appendChild(
+      el('div', { class: 'dialog' }, [
+        el('h3', { text: 'Map settings' }),
+        el('label', { class: 'opt' }, [
+          enable,
+          el('span', {}, [
+            el('b', { text: 'Nicer summaries (optional)' }),
+            el('div', {
+              class: 'fine',
+              text:
+                'Normally the little summaries are made right on your device and nothing ' +
+                'leaves your browser. Turn this on to have OpenAI write them instead, using ' +
+                'your own key — parts of this conversation are then sent to OpenAI.',
+            }),
+          ]),
+        ]),
+        key,
+        el('div', {
+          class: 'fine',
+          text: 'Your key is saved only in your browser and is only used when this is on.',
+        }),
+        el('div', { class: 'row' }, [
+          el('button', { class: 'hbtn', text: 'Close', onclick: () => closeDialog() }),
+          el('button', {
+            class: 'hbtn',
+            text: 'Save',
+            'data-testid': 'bt-llm-save',
+            onclick: () => {
+              const saved = { enabled: enable.checked, apiKey: key.value.trim() };
+              closeDialog();
+              callbacks.onSaveLlmConfig?.(saved);
+              showToast(
+                saved.enabled && saved.apiKey
+                  ? 'Saved — summaries will get nicer as they load.'
+                  : 'Saved. Summaries are made privately on your device.'
+              );
+            },
+          }),
+        ]),
+      ])
+    );
+    scrim.addEventListener('click', (e) => e.target === scrim && closeDialog());
+    ui.panel.appendChild(scrim);
+    ui.panel.classList.add('awake');
   }
 
   // ---------------------------------------------------------------------------
@@ -788,6 +888,13 @@
         renderTree();
       },
     });
+    const settingsBtn = el('button', {
+      class: 'hbtn',
+      text: '⚙',
+      title: 'Map settings',
+      'aria-label': 'Map settings',
+      onclick: () => openSettings(),
+    });
     const collapseBtn = el('button', {
       class: 'hbtn',
       text: '—',
@@ -801,6 +908,7 @@
       ui.focusBtn,
       ui.showAllBtn,
       ui.stashBtn,
+      settingsBtn,
       collapseBtn,
     ]);
 

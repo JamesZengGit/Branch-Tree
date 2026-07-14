@@ -10,7 +10,8 @@
     "https://chat.openai.com/*",
     "https://claude.ai/*",
     "https://grok.com/*",
-    "https://x.com/i/grok*"
+    "https://x.com/i/grok*",
+    "https://api.openai.com/*"
   ],
   "background": {
     "service_worker": "background/service-worker.js"
@@ -27,6 +28,7 @@
       "js": [
         "content/tree.js",
         "content/heuristics.js",
+        "content/llm.js",
         "content/adapters.js",
         "content/navigate.js",
         "content/overlay.js",

@@ -5,7 +5,8 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "test:e2e": "node test/e2e.mjs"
+    "test:e2e": "node test/e2e.mjs",
+    "test:live": "node test/live-smoke.mjs"
   },
   "devDependencies": {
     "puppeteer-core": "^24.43.1"

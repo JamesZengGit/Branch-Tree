@@ -22,6 +22,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TMP = path.join(ROOT, 'test', '.tmp');
 const ART = path.join(ROOT, 'test', 'artifacts');
 const PORT = 8917;
+const LLM_PORT = 8918;
 const CHROMIUM = process.env.CHROMIUM_PATH || '/snap/bin/chromium';
 const CONV_KEY = 'bt:conv:chatgpt:' + encodeURIComponent('/c/mock1');
 
@@ -61,10 +62,43 @@ function startServer() {
   return new Promise((resolve) => server.listen(PORT, () => resolve(server)));
 }
 
+// Stand-in for api.openai.com: counts requests, records auth + body, answers
+// with a recognisable completion. CORS headers because the extension worker
+// has no host permission for localhost.
+const llmStats = { count: 0, requests: [] };
+function startLlmServer() {
+  const cors = {
+    'access-control-allow-origin': '*',
+    'access-control-allow-methods': 'POST, OPTIONS',
+    'access-control-allow-headers': 'content-type, authorization',
+  };
+  const server = http.createServer((req, res) => {
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, cors);
+      res.end();
+      return;
+    }
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      llmStats.count++;
+      llmStats.requests.push({ auth: req.headers.authorization || '', body });
+      res.writeHead(200, { 'content-type': 'application/json', ...cors });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content: `Mock AI summary #${llmStats.count} about this path.` } }],
+        })
+      );
+    });
+  });
+  return new Promise((resolve) => server.listen(LLM_PORT, () => resolve(server)));
+}
+
 async function main() {
   mkdirSync(ART, { recursive: true });
   const extDir = buildExtension();
   const server = await startServer();
+  const llmServer = await startLlmServer();
 
   rmSync(path.join(TMP, 'profile'), { recursive: true, force: true }); // always fresh
   console.log('Launching Chromium with extension…');
@@ -452,11 +486,88 @@ async function main() {
       await page.evaluate(() => parseFloat(getComputedStyle(window.btq('.panel')).opacity) > 0.9));
     await page.mouse.move(10, 500);
 
+    // ---- 10. Optional LLM summaries (OFF by default, BYO key) ---------------
+    console.log('\n[10] Optional LLM summaries — off by default, opt-in with your own key');
+    check('zero LLM requests in the default configuration (whole run so far)',
+      llmStats.count === 0, `count ${llmStats.count}`);
+
+    await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === '⚙').click());
+    check('settings dialog opens with a key field',
+      await page.evaluate(() => !!window.btq('[data-testid="bt-llm-key"]')));
+    check('settings explain the privacy trade-off honestly',
+      await page.evaluate(() => /sent to OpenAI/.test(window.btq('.dialog')?.textContent || '')));
+
+    // Point the worker at the mock endpoint (dev/test override survives the
+    // dialog save because saves merge), then opt in like a user would.
+    await sw.evaluate(
+      (port) => chrome.storage.local.set({
+        'bt:llm': { endpoint: `http://localhost:${port}/v1/chat/completions` },
+      }),
+      LLM_PORT
+    );
+    await page.evaluate(() => {
+      window.btq('[data-testid="bt-llm-enable"]').click();
+      window.btq('[data-testid="bt-llm-key"]').value = 'sk-test-123';
+      window.btq('[data-testid="bt-llm-save"]').click();
+    });
+    await waitForShadow(
+      () => [...window.btqa('.leafctx')].some((c) => c.textContent.includes('Mock AI summary')),
+      'branch paragraphs upgrade to AI summaries'
+    );
+    check('upgraded paragraph is marked as AI-written',
+      await page.evaluate(() =>
+        [...window.btqa('.leafctx')].some((c) => c.dataset.ai === '1' && /your AI key/.test(c.title))));
+
+    // Let the first wave finish (stable count for ~1.5s).
+    let last = -1;
+    for (let i = 0; i < 20; i++) {
+      if (llmStats.count === last) break;
+      last = llmStats.count;
+      await sleep(1500);
+    }
+    const waveCount = llmStats.count;
+    check('requests carry the user’s key as a bearer token',
+      llmStats.requests.every((r) => r.auth === 'Bearer sk-test-123'),
+      llmStats.requests[0]?.auth);
+    const sampleBody = JSON.parse(llmStats.requests[0].body);
+    check('requests contain the conversation material',
+      JSON.stringify(sampleBody.messages).includes('carbonara'));
+    check('requests use the chat-completions shape',
+      typeof sampleBody.model === 'string' && Array.isArray(sampleBody.messages));
+
+    // Re-render must hit the persisted cache, not re-bill the user.
+    conv = await waitForConv((c) => Object.keys(c.llmCache || {}).length >= 1, 'summary cache persisted');
+    await sw.evaluate((port) =>
+      chrome.storage.local.get('bt:llm').then((o) =>
+        chrome.storage.local.set({ 'bt:llm': { ...o['bt:llm'], nonce: Date.now() } })
+      ), LLM_PORT);
+    await sleep(2500);
+    check('re-render reuses cached summaries (no new requests)', llmStats.count === waveCount,
+      `was ${waveCount}, now ${llmStats.count}`);
+
+    // Turning it off falls back to on-device paragraphs, with no requests.
+    await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === '⚙').click());
+    await page.evaluate(() => {
+      window.btq('[data-testid="bt-llm-enable"]').click(); // uncheck
+      window.btq('[data-testid="bt-llm-save"]').click();
+    });
+    await waitForShadow(
+      () => [...window.btqa('.leafctx')].every((c) => !c.textContent.includes('Mock AI summary')),
+      'paragraphs fall back to on-device summaries'
+    );
+    await sleep(1000);
+    check('disabled means disabled — no further requests', llmStats.count === waveCount,
+      `was ${waveCount}, now ${llmStats.count}`);
+    check('heuristic paragraph is back',
+      await page.evaluate(() =>
+        [...window.btqa('.leafctx')].some((c) => /left off/.test(c.textContent))));
+
     await page.screenshot({ path: path.join(ART, 'final-overlay.png') });
     console.log('  📸 screenshots → test/artifacts/focus-fold.png, final-overlay.png');
   } finally {
     await browser.close();
     server.close();
+    llmServer.close();
   }
 
   console.log(failures === 0 ? '\nALL E2E CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`);

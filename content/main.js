@@ -12,7 +12,7 @@
   window.__branchtreeLoaded = true;
 
   const BT = globalThis.BranchTree;
-  const { tree, heuristics, adapters, navigate, overlay } = BT;
+  const { tree, heuristics, adapters, navigate, overlay, llm } = BT;
   const normalize = adapters.normalize;
 
   const adapter = adapters.pickAdapter();
@@ -214,6 +214,23 @@
     overlay.showToast('Branch is back on the map.');
   }
 
+  // Optional LLM summaries: merge so a test/dev endpoint override survives a
+  // save from the settings dialog.
+  async function onSaveLlmConfig(partial) {
+    try {
+      const cur = (await chrome.storage.local.get('bt:llm'))['bt:llm'] || {};
+      await chrome.storage.local.set({ 'bt:llm': { ...cur, ...partial } });
+    } catch {
+      /* storage unavailable — nothing to save */
+    }
+  }
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !changes['bt:llm']) return;
+    llm.reset(changes['bt:llm'].newValue);
+    overlay.render(state); // re-render so paragraphs upgrade (or fall back)
+  });
+
   // -------------------------------------------------------------------------
   // Typing into a cancelled branch → a friendly, non-blocking heads-up
   // -------------------------------------------------------------------------
@@ -279,7 +296,14 @@
   });
 
   (async () => {
-    overlay.init({ onNodeClick, onCancelBranch, onRestoreBranch, onUiState: saveUiState });
+    overlay.init({
+      onNodeClick,
+      onCancelBranch,
+      onRestoreBranch,
+      onUiState: saveUiState,
+      onSaveLlmConfig,
+    });
+    await llm.init({ getState: () => state, persist });
     try {
       const { ['bt:ui']: uiState } = await chrome.storage.local.get('bt:ui');
       if (uiState?.collapsed) overlay.setCollapsed(true);
