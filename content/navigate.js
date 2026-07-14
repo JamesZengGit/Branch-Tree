@@ -44,6 +44,19 @@
   const isDisabled = (btn) =>
     !btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true';
 
+  /**
+   * Get the branch arrows for a turn, hovering it first: the sites mount a
+   * turn's action bar (which holds the arrows) lazily on hover, so a plain
+   * query can come up empty on a bar the user could plainly summon.
+   */
+  async function controlsFor(adapter, messageEl) {
+    let controls = adapter.getBranchControls(messageEl);
+    if (controls) return controls;
+    BT.adapters.hoverTurn(messageEl);
+    await sleep(350); // let the framework mount the bar
+    return adapter.getBranchControls(messageEl);
+  }
+
   // ---------------------------------------------------------------------------
   // Highlight (injected into the page, not the shadow root — it must style
   // the site's own message elements)
@@ -127,7 +140,7 @@
         if (!current) return false;
         if (sameMessage(desired, current)) return true;
 
-        const controls = adapter.getBranchControls(current.el);
+        const controls = await controlsFor(adapter, current.el);
         if (!controls) return false;
         const btn = direction === 'next' ? controls.next : controls.prev;
         if (isDisabled(btn)) break; // end of this direction — try the other
@@ -201,7 +214,7 @@
         const found = await stepSiblingsAt(adapter, i, path[i], token, deadline, onStatus);
         if (!found) {
           // Could not reach the sibling: arrows missing or version not there.
-          const controls = adapter.getBranchControls(msgs[i].el);
+          const controls = await controlsFor(adapter, msgs[i].el);
           return {
             ok: false,
             error: controls

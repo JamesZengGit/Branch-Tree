@@ -68,24 +68,34 @@
       article.appendChild(msg);
       const siblings = node.parent.children;
       if (siblings.length > 1) {
-        const idx = siblings.indexOf(node) + 1;
-        const nav = document.createElement('div');
-        nav.className = 'branch-nav';
-        const prev = document.createElement('button');
-        prev.setAttribute('aria-label', 'Previous response');
-        prev.textContent = '‹';
-        prev.disabled = idx === 1;
-        prev.onclick = () => switchSibling(node, -1);
-        const counter = document.createElement('span');
-        counter.className = 'counter';
-        counter.textContent = idx + '/' + siblings.length;
-        const next = document.createElement('button');
-        next.setAttribute('aria-label', 'Next response');
-        next.textContent = '›';
-        next.disabled = idx === siblings.length;
-        next.onclick = () => switchSibling(node, +1);
-        nav.append(prev, counter, next);
-        article.appendChild(nav);
+        // Mirror the real ChatGPT hostile bits (2026-07 production DOM):
+        // the action bar with the version arrows is only MOUNTED when the
+        // turn is hovered, aria-labels follow the UI language (Chinese
+        // here), and the stable hooks are the data-testids.
+        const mountNav = () => {
+          if (article.querySelector('.branch-nav')) return;
+          const idx = siblings.indexOf(node) + 1;
+          const nav = document.createElement('div');
+          nav.className = 'branch-nav';
+          const prev = document.createElement('button');
+          prev.setAttribute('aria-label', '上一条回复');
+          prev.setAttribute('data-testid', 'previous-turn-action-button');
+          prev.textContent = '‹';
+          prev.disabled = idx === 1;
+          prev.onclick = () => switchSibling(node, -1);
+          const counter = document.createElement('span');
+          counter.className = 'counter';
+          counter.textContent = idx + '/' + siblings.length;
+          const next = document.createElement('button');
+          next.setAttribute('aria-label', '下一条回复');
+          next.setAttribute('data-testid', 'next-turn-action-button');
+          next.textContent = '›';
+          next.disabled = idx === siblings.length;
+          next.onclick = () => switchSibling(node, +1);
+          nav.append(prev, counter, next);
+          article.appendChild(nav);
+        };
+        article.addEventListener('pointerover', mountNav);
       }
       threadEl.appendChild(article);
       return msg;

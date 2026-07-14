@@ -249,8 +249,15 @@ async function main() {
       childrenOf(conv, firstReply.id).length === 2, `got ${childrenOf(conv, firstReply.id).length}`);
     check('no assistant-under-assistant artifact',
       nodesBy(conv, (n) => n.role === 'assistant' && conv.nodes[n.parentId]?.role === 'assistant').length === 0);
-    check('mock page now shows branch arrows on the forked turn',
-      await page.evaluate(() => !!document.querySelector('.branch-nav .counter')));
+    check('arrows are hover-mounted like the real site (absent before, present after)',
+      await page.evaluate(async () => {
+        const before = !!document.querySelector('.branch-nav');
+        for (const t of document.querySelectorAll('article')) {
+          t.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+        }
+        await new Promise((r) => setTimeout(r, 100));
+        return !before && !!document.querySelector('.branch-nav .counter');
+      }));
 
     // ---- 4. Per-node prompt↔context toggle (top-left) ------------------------
     console.log('\n[4] Per-node prompt↔context toggle');
@@ -314,11 +321,19 @@ async function main() {
       { timeout: 20000, polling: 400 }
     );
     await sleep(400);
-    const pageInfo = await page.evaluate(() => ({
-      thread: window.sim.snapshotThread().map((m) => m.text.slice(0, 120)),
-      counter: document.querySelector('.branch-nav .counter')?.textContent,
-      highlighted: !!document.querySelector('.branchtree-highlight'),
-    }));
+    const pageInfo = await page.evaluate(async () => {
+      // Arrows are hover-mounted; summon them the way a user (or the
+      // extension) would before reading the counter.
+      for (const t of document.querySelectorAll('article')) {
+        t.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+      }
+      await new Promise((r) => setTimeout(r, 100));
+      return {
+        thread: window.sim.snapshotThread().map((m) => m.text.slice(0, 120)),
+        counter: document.querySelector('.branch-nav .counter')?.textContent,
+        highlighted: !!document.querySelector('.branchtree-highlight'),
+      };
+    });
     check('page switched to the clicked branch (wine answer visible)',
       pageInfo.thread.some((t) => t.includes('A crisp white wine')), JSON.stringify(pageInfo.thread));
     check('site arrows now read 1/2', pageInfo.counter === '1/2', pageInfo.counter);

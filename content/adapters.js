@@ -94,21 +94,63 @@
     return el.closest('article, [data-testid^="conversation-turn"]') || el.parentElement || el;
   }
 
+  /**
+   * The sites render action bars lazily — on ChatGPT a user turn's bar (which
+   * holds the version arrows after an edit) is only mounted on hover. Firing
+   * synthetic hover events makes React mount it; the caller should wait a
+   * beat before searching.
+   */
+  function hoverTurn(el) {
+    const turn = turnContainerOf(el);
+    for (const type of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter']) {
+      turn.dispatchEvent(new MouseEvent(type, { bubbles: true }));
+    }
+  }
+
+  function counterValue(group) {
+    for (const cand of group.querySelectorAll('span, div')) {
+      if (cand.children.length > 0) continue;
+      const m = COUNTER_RE.exec(cand.textContent || '');
+      if (m) return { index: Number(m[1]), total: Number(m[2]) };
+    }
+    return { index: NaN, total: NaN };
+  }
+
+  // No visibility requirements anywhere below: hover-hidden bars can be
+  // zero-sized or display:none until the user (or hoverTurn) mouses over
+  // them, and clicking a hidden button still fires its handler.
   function findBranchControls(turnEl) {
     if (!turnEl) return null;
 
-    // Strategy 1: counter text + neighbouring buttons.
-    const all = turnEl.querySelectorAll('span, div');
-    for (const cand of all) {
-      if (cand.children.length > 0) continue;
+    // Strategy 0: ChatGPT's stable, language-independent test ids.
+    {
+      const prev = turnEl.querySelector('button[data-testid="previous-turn-action-button"]');
+      const next = turnEl.querySelector('button[data-testid="next-turn-action-button"]');
+      if (prev && next) {
+        const group = prev.closest('div')?.parentElement || turnEl;
+        return { prev, next, ...counterValue(group) };
+      }
+    }
+
+    // Strategy 1: an `n/m` counter with buttons around it — works in any UI
+    // language. Prefer counters *outside* the message body (arrows live in
+    // the action bar, and message text could contain "1/2" itself).
+    const messageBody = turnEl.querySelector('[data-message-author-role]');
+    const candidates = [...turnEl.querySelectorAll('span, div')].filter(
+      (c) => c.children.length === 0 && COUNTER_RE.test(c.textContent || '')
+    );
+    candidates.sort((a, b) => {
+      const aIn = messageBody && messageBody.contains(a) ? 1 : 0;
+      const bIn = messageBody && messageBody.contains(b) ? 1 : 0;
+      return aIn - bIn; // outside-the-body counters first
+    });
+    for (const cand of candidates) {
       const m = COUNTER_RE.exec(cand.textContent || '');
-      if (!m) continue;
-      if (!visible(cand)) continue;
       // Find the closest ancestor that contains at least two buttons — that's
       // the arrow group.
       let group = cand.parentElement;
-      for (let hops = 0; group && hops < 4; hops++, group = group.parentElement) {
-        const buttons = [...group.querySelectorAll('button')].filter(visible);
+      for (let hops = 0; group && hops < 6; hops++, group = group.parentElement) {
+        const buttons = [...group.querySelectorAll('button')];
         if (buttons.length >= 2) {
           let prev = buttons.find((b) => PREV_LABEL_RE.test(b.getAttribute('aria-label') || ''));
           let next = buttons.find((b) => NEXT_LABEL_RE.test(b.getAttribute('aria-label') || ''));
@@ -120,14 +162,14 @@
             prev = prev || before[before.length - 1];
             next = next || after[0];
           }
-          if (prev && next) {
+          if (prev && next && prev !== next) {
             return { prev, next, index: Number(m[1]), total: Number(m[2]) };
           }
         }
       }
     }
 
-    // Strategy 2: aria-labelled arrows without a readable counter.
+    // Strategy 2: English aria-labels without a readable counter (last resort).
     const prev = turnEl.querySelector(
       'button[aria-label*="revious response" i], button[aria-label*="revious version" i]'
     );
@@ -283,5 +325,5 @@
     return composer.innerText || '';
   }
 
-  BT.adapters = { pickAdapter, isGenerating, composerText, findBranchControls, normalize };
+  BT.adapters = { pickAdapter, isGenerating, composerText, findBranchControls, hoverTurn, normalize };
 })();
