@@ -85,3 +85,10 @@ the default (off) configuration.
 `OPENAI_API_KEY` to run `npm run test:live`, a one-request live check of the
 summary path against the real API. `.env` is gitignored and the extension
 itself never reads it — end users paste their key into the ⚙ settings instead.
+
+**Live site smoke** (`npm run test:site`, best with `HEADED=1`): loads the
+extension against the real chatgpt.com, sends one short message, and verifies
+the adapters on the production DOM. The browser profile persists in
+`test/.tmp/live-profile`, so you can log in once (headed) to unlock the
+deepest check — a real edit → branch → arrow-driven switch — or test
+`SITE=claude` / `SITE=grok`.
