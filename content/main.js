@@ -231,6 +231,34 @@
     overlay.render(state); // re-render so paragraphs upgrade (or fall back)
   });
 
+  // Refresh button → reload the extension from disk (pick up an update) and
+  // refresh this tab. The worker handles the reload; our context is about to
+  // be torn down, so a rejection here is expected, not an error.
+  function onReloadBuild() {
+    overlay.showToast('Reloading BranchTree…', { key: 'reload', sticky: true });
+    chrome.runtime.sendMessage({ type: 'BT_RELOAD_BUILD' }).catch(() => {
+      overlay.showToast(
+        'Couldn’t reload on its own — open chrome://extensions and click the reload arrow.',
+        { warn: true }
+      );
+    });
+  }
+
+  // Delete/clear the stored tree for this conversation (map-only, like dev0).
+  async function onClearMap() {
+    try {
+      await chrome.storage.local.remove(storageKey);
+    } catch {
+      /* storage unavailable */
+    }
+    state = freshState();
+    resetSnapshotGate();
+    stashTypingWarnedFor = null;
+    overlay.render(state);
+    overlay.showToast('Map cleared. It’ll fill in again from what’s on the page.');
+    setTimeout(takeSnapshot, 400); // rebuild from the visible thread
+  }
+
   // -------------------------------------------------------------------------
   // Typing into a cancelled branch → a friendly, non-blocking heads-up
   // -------------------------------------------------------------------------
@@ -302,6 +330,8 @@
       onRestoreBranch,
       onUiState: saveUiState,
       onSaveLlmConfig,
+      onReloadBuild,
+      onClearMap,
     });
     await llm.init({ getState: () => state, persist });
     try {

@@ -1,8 +1,11 @@
 // BranchTree background worker.
 //
-// Two jobs:
+// Three jobs:
 //  1. The toolbar button: clicking it shows/hides the overlay in the tab.
-//  2. Optional LLM summaries: when (and only when) the user has opted in and
+//  2. Reload-build: the map's refresh button asks the worker to reload the
+//     extension from disk (picking up an updated build) and refresh the tab,
+//     so the user never has to open chrome://extensions to do it.
+//  3. Optional LLM summaries: when (and only when) the user has opted in and
 //     pasted their own OpenAI key in the overlay settings, content scripts
 //     ask this worker to write a nicer context paragraph. The key never
 //     leaves chrome.storage.local except as the Authorization header of that
@@ -14,6 +17,48 @@ chrome.action.onClicked.addListener((tab) => {
     // No content script in this tab (not a chat site) — nothing to toggle.
   });
 });
+
+// ---------------------------------------------------------------------------
+// Reload the build (the map's refresh button)
+//
+// chrome.runtime.reload() re-reads the unpacked extension from disk — exactly
+// what the reload button on chrome://extensions does. It also invalidates the
+// current tab's content script, so we remember the tab, reload the extension,
+// and refresh that tab on the next startup to bring a fresh overlay back.
+// ---------------------------------------------------------------------------
+
+// Remember the tab, then reload the extension immediately. No setTimeout: an
+// MV3 service worker can be terminated between a response and a timer, so the
+// reload has to happen synchronously after the (fast) storage write.
+//
+// `bt:skipReload` is a test-only seam: chrome.runtime.reload() severs the
+// devtools/CDP connection, so the e2e harness can't survive calling it. With
+// the flag set, the test exercises the whole click→flag chain and then drives
+// the tab refresh itself (chrome.tabs.reload, which the harness handles fine).
+// The flag is never set in normal use, so real reloads happen as intended.
+function reloadBuild(sender, sendResponse) {
+  const tabId = sender.tab?.id ?? null;
+  chrome.storage.local.set({ 'bt:reloadTab': tabId }).then(async () => {
+    const { 'bt:skipReload': skip } = await chrome.storage.local.get('bt:skipReload');
+    try {
+      sendResponse({ ok: true });
+    } catch {
+      /* channel already gone */
+    }
+    if (!skip) chrome.runtime.reload();
+  });
+}
+
+// Runs on every worker startup, including right after reloadBuild().
+chrome.storage.local
+  .get('bt:reloadTab')
+  .then((o) => {
+    const tabId = o['bt:reloadTab'];
+    if (tabId == null) return;
+    chrome.storage.local.remove('bt:reloadTab');
+    chrome.tabs.reload(tabId).catch(() => {});
+  })
+  .catch(() => {});
 
 // ---------------------------------------------------------------------------
 // Optional summaries via the user's own OpenAI key
@@ -66,10 +111,16 @@ async function summarize(msg) {
   return text ? { ok: true, text } : { ok: false, error: 'empty completion' };
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg?.type !== 'BT_LLM_SUMMARIZE') return false;
-  summarize(msg)
-    .then(sendResponse)
-    .catch((e) => sendResponse({ ok: false, error: e.message }));
-  return true; // keep the channel open for the async response
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === 'BT_LLM_SUMMARIZE') {
+    summarize(msg)
+      .then(sendResponse)
+      .catch((e) => sendResponse({ ok: false, error: e.message }));
+    return true; // keep the channel open for the async response
+  }
+  if (msg?.type === 'BT_RELOAD_BUILD') {
+    reloadBuild(sender, sendResponse);
+    return true; // keep the worker alive across the storage write + reload
+  }
+  return false;
 });

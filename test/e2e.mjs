@@ -619,6 +619,109 @@ async function main() {
 
     await page.screenshot({ path: path.join(ART, 'final-overlay.png') });
     console.log('  📸 screenshots → test/artifacts/focus-fold.png, final-overlay.png');
+
+    // ---- 11. Delete/clear the stored tree (like dev0's 🗑, map-only) --------
+    console.log('\n[11] Clear this conversation’s saved map (stored + deletable)');
+    // There are several branches by now; cancel one so a Stashed entry exists.
+    await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === 'Show all')?.click());
+    await waitForShadow(() => window.btqa('.card[data-mode="full"]').length >= 8, 'expanded');
+    await page.evaluate(() => window.btCard('Spaghetti is classic')?.querySelector('.cbtn.cancel').click());
+    await page.evaluate(() => window.btqa('.dialog .hbtn').find((b) => b.textContent === 'Cancel branch').click());
+    let pre = await waitForConv((c) => Object.keys(c.stashed || {}).length >= 1, 'a branch is stashed');
+    const preForks = (() => {
+      const byParent = {};
+      for (const n of Object.values(pre.nodes)) byParent[n.parentId] = (byParent[n.parentId] || 0) + 1;
+      return Object.values(byParent).filter((c) => c > 1).length;
+    })();
+    check('before clearing: the tree is stored with branches and a stash', preForks >= 1 && Object.keys(pre.stashed).length >= 1);
+
+    await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === '🗑').click());
+    const clearDialog = await page.evaluate(() => ({
+      open: !!window.btq('.dialog'),
+      websiteSafe: /website/i.test(window.btq('.dialog')?.textContent || ''),
+    }));
+    check('delete asks for confirmation first', clearDialog.open);
+    check('confirmation says the website chat is untouched', clearDialog.websiteSafe);
+    await page.evaluate(() => window.btqa('.dialog .hbtn').find((b) => b.textContent === 'Keep it').click());
+    check('“Keep it” leaves the stored map intact',
+      Object.keys((await getConv()).nodes).length === Object.keys(pre.nodes).length);
+
+    await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === '🗑').click());
+    await page.evaluate(() => window.btqa('.dialog .hbtn').find((b) => b.textContent === 'Clear map').click());
+    // The visible thread re-snapshots into a fresh linear tree; the deleted
+    // branches and stash do not come back.
+    const forkCount = (c) => {
+      const byParent = {};
+      for (const n of Object.values(c.nodes)) byParent[n.parentId] = (byParent[n.parentId] || 0) + 1;
+      return Object.values(byParent).filter((k) => k > 1).length;
+    };
+    const cleared = await waitForConv(
+      (c) =>
+        Object.keys(c.stashed || {}).length === 0 &&
+        forkCount(c) === 0 &&
+        Object.keys(c.nodes).length < Object.keys(pre.nodes).length,
+      'map cleared to the visible linear thread only'
+    );
+    check('clearing deleted every stored branch (no forks remain)', forkCount(cleared) === 0);
+    check('clearing shrank the stored tree', Object.keys(cleared.nodes).length < Object.keys(pre.nodes).length);
+    check('clearing emptied the Stashed section', Object.keys(cleared.stashed).length === 0);
+    check('map rebuilds from the page (visible thread still shown)',
+      await page.evaluate(() => window.btqa('.card').length >= 2));
+
+    // ---- 12. Refresh button reloads the build; the stored map survives -----
+    // Kept LAST. chrome.runtime.reload() severs the CDP session, so we set the
+    // bt:skipReload test seam: the refresh button's whole click→message→flag
+    // chain still runs, and we drive the tab refresh ourselves (the exact
+    // thing the post-reload startup does) to prove the map survives.
+    console.log('\n[12] Refresh button reloads the build; stored map survives');
+    check('refresh button is present with a clear tooltip',
+      await page.evaluate(() => {
+        const b = window.btqa('.hbtn').find((x) => x.textContent === '🔄');
+        return !!b && /reload/i.test(b.getAttribute('title') || '');
+      }));
+
+    await sw.evaluate(() => chrome.storage.local.set({ 'bt:skipReload': true }));
+    await sw.evaluate(() => chrome.storage.local.remove('bt:reloadTab'));
+    await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === '🔄').click());
+    // The click must reach the worker, which records THIS tab for refreshing.
+    const flagged = await (async () => {
+      for (let i = 0; i < 20; i++) {
+        const o = await sw.evaluate(() => chrome.storage.local.get('bt:reloadTab'));
+        if (o['bt:reloadTab'] != null) return o['bt:reloadTab'];
+        await sleep(300);
+      }
+      return null;
+    })();
+    check('refresh click asks the worker to reload and flags this tab', flagged != null,
+      `flag: ${flagged}`);
+    check('a “Reloading…” notice is shown',
+      await page.evaluate(() =>
+        [...window.btqa('.toast')].some((t) => /reload/i.test(t.textContent))));
+
+    // Drive the tab refresh the worker's startup would do after the reload.
+    const before = await getConv();
+    await sw.evaluate((id) => chrome.tabs.reload(id), flagged);
+    await page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 20000 }).catch(() => {});
+    await sleep(3500); // content scripts re-inject on document_idle
+    await page.evaluate(() => {
+      window.btRoot = () => document.getElementById('branchtree-host')?.shadowRoot || null;
+      window.btqa = (sel) => [...(window.btRoot()?.querySelectorAll(sel) || [])];
+    });
+    await waitForShadow(() => window.btqa('.card').length >= 2, 'overlay returns after the reload', 25000);
+    const afterReload = await page.evaluate(() => ({
+      cards: window.btqa('.card').length,
+      // The mock page is blank after a reload, so cards can only come from the
+      // stored tree — proof the saved map survived.
+      pageMsgs: document.querySelectorAll('[data-message-author-role]').length,
+    }));
+    check('the stored map is rebuilt from storage after the reload (blank page)',
+      afterReload.cards >= 2 && afterReload.pageMsgs === 0,
+      JSON.stringify(afterReload));
+    check('the stored tree is unchanged across the reload',
+      Object.keys((await getConv()).nodes).length === Object.keys(before.nodes).length);
+    await sw.evaluate(() => chrome.storage.local.remove('bt:skipReload'));
+
+    console.log('  📸 screenshots → test/artifacts/focus-fold.png, final-overlay.png');
   } finally {
     await browser.close();
     server.close();
