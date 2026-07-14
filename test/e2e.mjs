@@ -228,7 +228,10 @@ async function main() {
     await page.evaluate(() =>
       window.sim.send(
         'Great — what wine pairs well with carbonara?',
-        'A crisp white wine pairs beautifully with carbonara. Try Frascati or Verdicchio alongside it.',
+        'A crisp white wine pairs beautifully with carbonara. Try Frascati or Verdicchio alongside it. ' +
+          'The acidity balances the egg and cheese richness without fighting the pepper. ' +
+          'Chill it well and pour small glasses so the pasta stays the star. ' +
+          'If you prefer red, a dry Lambrusco works surprisingly well.',
         { withThinkingBlock: true }
       )
     );
@@ -285,6 +288,36 @@ async function main() {
     await page.evaluate(() => window.btCard('Step 1').querySelector('.cbtn.toggle').click()); // back
     check('toggle flips back to the raw text',
       await page.evaluate(() => !window.btCard('carbonara properly').querySelector('.body').classList.contains('ctx')));
+    check('heuristic summary stays short',
+      await page.evaluate(() => {
+        const card = window.btCard('carbonara properly');
+        card.querySelector('.cbtn.toggle').click();
+        const len = window.btCard('Step 1').querySelector('.body').textContent.length;
+        window.btCard('Step 1').querySelector('.cbtn.toggle').click(); // back again
+        return len <= 150;
+      }));
+
+    // ---- 4b. Foldable cards: the full state shows the entire message --------
+    console.log('\n[4b] Fold/unfold: unfolded card shows the whole message');
+    const foldOpen = await page.evaluate(() => {
+      const card = window.btCard('Frascati');
+      const foldedShowsAll = card.querySelector('.body').textContent.includes('Lambrusco');
+      card.querySelector('.cbtn.expand').click();
+      const open = window.btCard('Lambrusco');
+      return {
+        foldedShowsAll,
+        openHasFullBody: !!open?.querySelector('.body.full'),
+        wider: open ? open.getBoundingClientRect().width > 200 : false,
+      };
+    });
+    check('folded card clips a long reply', !foldOpen.foldedShowsAll);
+    check('unfolded card shows the entire reply text', foldOpen.openHasFullBody);
+    check('unfolded card widens for reading', foldOpen.wider);
+    check('folds back to the compact card',
+      await page.evaluate(() => {
+        window.btCard('Lambrusco').querySelector('.cbtn.expand').click();
+        return !window.btCard('Lambrusco');
+      }));
 
     // ---- 5. Click a node: centering, sibling folding, PAGE branch switch ----
     console.log('\n[5] Click a node → focus folds siblings to context stubs + page switches branch');
@@ -376,6 +409,13 @@ async function main() {
     check('only the current path stays expanded', autoFocus.fullLeaves === 4,
       `full ${autoFocus.fullLeaves}`);
     check('the other branches fold to context stubs', autoFocus.stubs === 4, `stubs ${autoFocus.stubs}`);
+    check('branch ending leads with what sets this path apart',
+      await page.evaluate(() =>
+        [...window.btqa('.leafctx')].some((c) => /sets this path apart/.test(c.textContent))));
+    check('folded stubs state their own uniqueness',
+      await page.evaluate(() =>
+        [...window.btqa('.card[data-mode="stub"] .body.ctx')].some((c) =>
+          /stands apart for/.test(c.textContent))));
 
     console.log('\n[6b] Pinned (focus-labeled) leaves stay visible');
     await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === 'Show all').click());

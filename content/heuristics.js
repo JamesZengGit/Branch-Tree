@@ -36,18 +36,49 @@
     return s.length > n ? s.slice(0, n).replace(/\s+\S*$/, '') + '…' : s;
   };
 
-  function keywords(texts, limit = 3) {
+  function countWords(texts) {
     const freq = {};
     for (const t of texts) {
       for (const w of (clean(t).toLowerCase().match(/[\p{L}][\p{L}'-]{3,}/gu) || [])) {
         if (!STOPWORDS.has(w)) freq[w] = (freq[w] || 0) + 1;
       }
     }
+    return freq;
+  }
+
+  function keywords(texts, limit = 3) {
+    const freq = countWords(texts);
     return Object.entries(freq)
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .slice(0, limit)
       .map(([w]) => w);
   }
+
+  /**
+   * Words that make one branch different from its siblings: frequent here,
+   * rare over there. This is what tells five "resume" branches apart when
+   * every one of them mentions "resume".
+   */
+  function distinctiveKeywords(ownTexts, siblingTexts, limit = 3) {
+    const own = countWords(ownTexts);
+    const sib = countWords(siblingTexts);
+    return Object.entries(own)
+      .map(([w, f]) => [w, f / (1 + (sib[w] || 0)), f])
+      .sort((a, b) => b[1] - a[1] || b[2] - a[2] || a[0].localeCompare(b[0]))
+      .slice(0, limit)
+      .map(([w]) => w);
+  }
+
+  const subtreeTexts = (state, id) => [
+    state.nodes[id]?.text || '',
+    ...T().descendantIds(state, id).map((d) => state.nodes[d].text),
+  ];
+
+  /** Sibling nodes of `nodeId` at its fork (other children of its parent). */
+  const siblingsOf = (state, nodeId) =>
+    T()
+      .childrenOf(state, state.nodes[nodeId]?.parentId)
+      .filter((s) => s.id !== nodeId);
 
   /** First sentence of a text, capped — the most quotable extract. */
   function firstSentence(text, max = 110) {
@@ -123,12 +154,11 @@
     const kids = T().childrenOf(state, nodeId);
     const kw = keywords([node.text]);
     const parts = [];
+    const who = node.role === 'user' ? 'you wrote' : `${PLATFORM_NAMES[state.platform] || 'the'} reply`;
     parts.push(
-      node.role === 'user'
-        ? `Step ${path.length} — something you wrote${kw.length ? `, about ${kw.join(', ')}` : ''}: “${firstSentence(node.text)}”`
-        : `Step ${path.length} — a reply from ${speaker(state, node) === 'you' ? 'the assistant' : speaker(state, node)}${kw.length ? ` about ${kw.join(', ')}` : ''}. It starts: “${firstSentence(node.text)}”`
+      `Step ${path.length} · ${who}${kw.length ? `, about ${kw.slice(0, 2).join(', ')}` : ''}: “${firstSentence(node.text, 60)}”`
     );
-    if (kids.length > 1) parts.push(`The conversation splits into ${kids.length} paths right after this.`);
+    if (kids.length > 1) parts.push(`Splits into ${kids.length} paths after this.`);
     return parts.join(' ');
   }
 
@@ -140,13 +170,22 @@
     const path = T().pathToNode(state, leafId);
     if (path.length === 0) return '';
     const last = path[path.length - 1];
-    const kw = keywords(path.map((n) => n.text));
     const parts = [];
-    if (kw.length) parts.push(`This thread is about ${kw.join(', ')}.`);
 
     const fork = forkAbove(state, leafId);
-    if (fork) parts.push(forkPhrase(state, fork));
-    else parts.push(`It's the main line of this conversation — no splits above it.`);
+    if (fork) {
+      // With siblings around, generic keywords look the same on every
+      // branch — lead with what makes THIS one different.
+      const ownTexts = path.slice(fork.step - 1).map((n) => n.text);
+      const sibTexts = siblingsOf(state, fork.node.id).flatMap((s) => subtreeTexts(state, s.id));
+      const uniq = distinctiveKeywords(ownTexts, sibTexts);
+      if (uniq.length) parts.push(`What sets this path apart: ${uniq.join(', ')}.`);
+      parts.push(forkPhrase(state, fork));
+    } else {
+      const kw = keywords(path.map((n) => n.text));
+      if (kw.length) parts.push(`This thread is about ${kw.join(', ')}.`);
+      parts.push(`It's the main line of this conversation — no splits above it.`);
+    }
 
     parts.push(
       last.role === 'assistant'
@@ -167,9 +206,17 @@
     const below = T().descendantIds(state, nodeId);
     const texts = [node.text, ...below.map((id) => state.nodes[id].text)];
     const endings = [nodeId, ...below].filter((id) => T().isLeaf(state, id)).length;
-    const kw = keywords(texts);
+    const sibs = siblingsOf(state, nodeId);
     const parts = [];
-    parts.push(`A path${kw.length ? ` about ${kw.join(', ')}` : ''}, starting: “${firstSentence(node.text, 80)}”`);
+    if (sibs.length > 0) {
+      const uniq = distinctiveKeywords(texts, sibs.flatMap((s) => subtreeTexts(state, s.id)));
+      parts.push(
+        `A path that stands apart for ${uniq.length ? uniq.join(', ') : 'its own take'}, starting: “${firstSentence(node.text, 70)}”`
+      );
+    } else {
+      const kw = keywords(texts);
+      parts.push(`A path${kw.length ? ` about ${kw.join(', ')}` : ''}, starting: “${firstSentence(node.text, 70)}”`);
+    }
     if (below.length > 0) {
       parts.push(
         `${below.length} more step${below.length === 1 ? '' : 's'} tucked away` +
@@ -184,10 +231,12 @@
   BT.heuristics = {
     PLATFORM_NAMES,
     keywords,
+    distinctiveKeywords,
     firstSentence,
     trunc,
     timeAgo,
     forkAbove,
+    siblingsOf,
     branchLabel,
     nodeContext,
     branchContext,

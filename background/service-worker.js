@@ -25,14 +25,17 @@ const DEFAULT_MODEL = 'gpt-4o-mini';
 const SYSTEM_PROMPTS = {
   node:
     'You summarize one chat message for a non-technical reader. ' +
-    'Reply with 1-2 short plain sentences. No jargon, no preamble, no quotes around your answer.',
+    'Reply with ONE plain sentence of at most 18 words. ' +
+    'No jargon, no preamble, no quotes around your answer.',
   branch:
     'You describe one path of a branching chat so the reader can pick the thread back up. ' +
-    'Reply with 2-3 short plain sentences covering: what the path is about, where it split off ' +
-    '(if noted), and where it left off. No jargon, no preamble.',
+    'Reply with at most 2 short sentences, 35 words total: what the path is about and where it ' +
+    'left off. If other sibling paths are listed, lead with what makes THIS path different from ' +
+    'them. No jargon, no preamble.',
   stub:
     'You describe a folded-away side path of a branching chat. ' +
-    'Reply with 1-2 short plain sentences saying what it contains. No jargon, no preamble.',
+    'Reply with ONE plain sentence of at most 16 words. If sibling paths are listed, say what ' +
+    'makes this one different. No jargon, no preamble.',
 };
 
 async function summarize(msg) {
@@ -49,7 +52,7 @@ async function summarize(msg) {
     body: JSON.stringify({
       model: config.model || DEFAULT_MODEL,
       temperature: 0.3,
-      max_tokens: 160,
+      max_tokens: 90,
       messages: [
         { role: 'system', content: SYSTEM_PROMPTS[msg.kind] || SYSTEM_PROMPTS.node },
         { role: 'user', content: String(msg.input).slice(0, 6000) },

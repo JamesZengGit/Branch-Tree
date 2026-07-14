@@ -76,17 +76,30 @@
         lines.unshift(
           `(This path split off at step ${fork.step}, option ${fork.option} of ${fork.of}.)`
         );
+        const sibs = H().siblingsOf(state, fork.node.id);
+        if (sibs.length) {
+          lines.push(
+            `(Sibling paths at that fork start with: ${sibs
+              .map((s) => `“${clip(s.text, 70)}”`)
+              .join(' / ')} — focus on what makes THIS path different.)`
+          );
+        }
       }
       return lines.join('\n');
     }
-    // 'stub' — describe the folded subtree
+    // 'stub' — describe the folded subtree, contrasted with its siblings
     const ids = [nodeId, ...T().descendantIds(state, nodeId)].slice(0, 10);
-    return ids
-      .map((id) => {
-        const n = state.nodes[id];
-        return (n.role === 'user' ? 'User: ' : 'Assistant: ') + clip(n.text, 200);
-      })
-      .join('\n');
+    const lines = ids.map((id) => {
+      const n = state.nodes[id];
+      return (n.role === 'user' ? 'User: ' : 'Assistant: ') + clip(n.text, 200);
+    });
+    const sibs = H().siblingsOf(state, nodeId);
+    if (sibs.length) {
+      lines.push(
+        `(Sibling paths start with: ${sibs.map((s) => `“${clip(s.text, 60)}”`).join(' / ')}.)`
+      );
+    }
+    return lines.join('\n');
   }
 
   // -------------------------------------------------------------------------

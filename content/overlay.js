@@ -32,6 +32,7 @@
     autoFocusArmed: true,
     pinned: new Set(), // leaf ids labeled to stay visible in focus mode
     nodeToggles: new Map(), // nodeId -> 'prompt' | 'context'
+    expanded: new Set(), // nodeId -> card unfolded to show the whole message
     tx: 0,
     ty: 0,
     scale: 1,
@@ -139,6 +140,7 @@
     .card.onpath { box-shadow: 0 0 0 1.5px rgba(76,195,154,0.55); }
     .card.stub { border-style: dashed; opacity: 0.92; background: rgba(32, 36, 34, 0.94); }
     .card.focused { box-shadow: 0 0 0 2.5px #7fd8b8; }
+    .card.expanded { width: 260px; }
 
     .crow { display: flex; align-items: center; gap: 5px; margin-bottom: 3px; }
     .cbtn {
@@ -154,6 +156,11 @@
 
     .body { color: #eef2ef; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; word-break: break-word; }
     .body.ctx { color: #cfe3d8; font-style: italic; -webkit-line-clamp: 6; }
+    .body.full, .leafctx.full {
+      display: block; -webkit-line-clamp: unset;
+      max-height: 280px; overflow-y: auto; overscroll-behavior: contain;
+      cursor: auto; user-select: text;
+    }
     .leafctx {
       margin-top: 6px; padding-top: 5px; border-top: 1px dashed rgba(255,255,255,0.18);
       color: #b9d2c6; font-style: italic; font-size: 10.5px;
@@ -329,6 +336,7 @@
         `card ${node.role}` +
         (activeSet.has(node.id) ? ' onpath' : '') +
         (isStub ? ' stub' : '') +
+        (!isStub && view.expanded.has(node.id) ? ' expanded' : '') +
         (view.focusNodeId === node.id ? ' focused' : ''),
       'data-node-id': node.id,
       'data-mode': isStub ? 'stub' : 'full',
@@ -336,6 +344,8 @@
       tabindex: '0',
       onclick: (e) => {
         if (e.target.closest('.cbtn')) return;
+        // Reading/selecting inside an unfolded message is not a navigation.
+        if (e.target.closest('.body.full, .leafctx.full')) return;
         callbacks.onNodeClick?.(node.id);
       },
     });
@@ -365,6 +375,24 @@
     row.appendChild(el('span', { class: 'role', text: roleLabel(state, node) }));
 
     if (node.id === tailId) row.appendChild(el('span', { class: 'here', text: '● here' }));
+
+    // Fold/unfold: the compact card is the folded state; unfolded shows the
+    // entire prompt/response (scrolling inside the card past ~280px).
+    if (!isStub) {
+      const isOpen = view.expanded.has(node.id);
+      row.appendChild(
+        el('button', {
+          class: 'cbtn expand',
+          text: isOpen ? '▴' : '▾',
+          title: isOpen ? 'Fold it back up' : 'Show the whole message',
+          'aria-label': isOpen ? 'Fold this card' : 'Unfold this card',
+          onclick: () => {
+            isOpen ? view.expanded.delete(node.id) : view.expanded.add(node.id);
+            renderTree();
+          },
+        })
+      );
+    }
 
     if (isStub) {
       const hiddenCount = T().descendantIds(state, node.id).length;
@@ -399,22 +427,27 @@
     card.appendChild(row);
 
     // Body: a stub always describes its hidden subtree; a full card obeys the
-    // per-node toggle between the raw text and the context paragraph.
+    // per-node toggle between the raw text and the context paragraph. The
+    // unfolded state drops all truncation — the whole message, verbatim.
+    const isOpen = !isStub && view.expanded.has(node.id);
+    const full = isOpen ? ' full' : '';
     if (isStub) {
       const body = el('div', { class: 'body ctx', text: H().foldedContext(state, node.id) });
       card.appendChild(body);
       upgradeParagraph(state, 'stub', node.id, body, (t) => (body.textContent = t));
     } else if ((view.nodeToggles.get(node.id) || 'prompt') === 'context') {
-      const body = el('div', { class: 'body ctx', text: H().nodeContext(state, node.id) });
+      const body = el('div', { class: 'body ctx' + full, text: H().nodeContext(state, node.id) });
       card.appendChild(body);
       upgradeParagraph(state, 'node', node.id, body, (t) => (body.textContent = t));
     } else {
-      card.appendChild(el('div', { class: 'body', text: H().trunc(node.text, 220) }));
+      card.appendChild(
+        el('div', { class: 'body' + full, text: isOpen ? node.text : H().trunc(node.text, 220) })
+      );
     }
 
     // End of a branch → the pick-it-back-up paragraph.
     if (!isStub && isVisualLeaf) {
-      const ctx = el('div', { class: 'leafctx' });
+      const ctx = el('div', { class: 'leafctx' + full });
       ctx.appendChild(el('b', { text: 'Where this thread stands' }));
       const textNode = document.createTextNode(H().branchContext(state, node.id));
       ctx.appendChild(textNode);
@@ -469,7 +502,11 @@
       cards.set(id, card);
     }
     const heights = new Map();
-    for (const [id, card] of cards) heights.set(id, card.offsetHeight);
+    const widths = new Map();
+    for (const [id, card] of cards) {
+      heights.set(id, card.offsetHeight);
+      widths.set(id, card.offsetWidth || NODE_W); // expanded cards are wider
+    }
 
     // 2. Depth rows: row height = tallest card on that level.
     const depthOf = new Map();
@@ -490,16 +527,17 @@
     // 3. Tidy x positions: a subtree's width is the max of its own card and
     // the sum of its children's subtree widths; parents center over children.
     const subW = new Map();
+    const cardW = (id) => widths.get(id) || NODE_W;
     const measure = (id) => {
       const kids = shownChildren(id);
       if (kids.length === 0) {
-        subW.set(id, NODE_W);
-        return NODE_W;
+        subW.set(id, cardW(id));
+        return subW.get(id);
       }
       let w = 0;
       for (const k of kids) w += measure(k.id);
       w += H_GAP * (kids.length - 1);
-      w = Math.max(w, NODE_W);
+      w = Math.max(w, cardW(id));
       subW.set(id, w);
       return w;
     };
@@ -508,9 +546,9 @@
       const w = subW.get(id);
       if (id !== 'root') {
         positions.set(id, {
-          x: left + w / 2 - NODE_W / 2,
+          x: left + w / 2 - cardW(id) / 2,
           y: rowY[depthOf.get(id)],
-          w: NODE_W,
+          w: cardW(id),
           h: heights.get(id) || 0,
         });
       }
@@ -811,6 +849,8 @@
     ui.viewport.addEventListener(
       'wheel',
       (e) => {
+        // An unfolded message scrolls inside its own card — don't pan then.
+        if (e.target.closest && e.target.closest('.body.full, .leafctx.full')) return;
         e.preventDefault();
         view.tx -= e.shiftKey ? e.deltaY : e.deltaX;
         view.ty -= e.shiftKey ? 0 : e.deltaY;
