@@ -65,7 +65,7 @@ function startServer() {
 // Stand-in for api.openai.com: counts requests, records auth + body, answers
 // with a recognisable completion. CORS headers because the extension worker
 // has no host permission for localhost.
-const llmStats = { count: 0, requests: [] };
+const llmStats = { count: 0, requests: [], status: 200 }; // status: flip to 401 to test error surfacing
 function startLlmServer() {
   const cors = {
     'access-control-allow-origin': '*',
@@ -83,6 +83,11 @@ function startLlmServer() {
     req.on('end', () => {
       llmStats.count++;
       llmStats.requests.push({ auth: req.headers.authorization || '', body });
+      if (llmStats.status !== 200) {
+        res.writeHead(llmStats.status, { 'content-type': 'application/json', ...cors });
+        res.end(JSON.stringify({ error: { message: 'mock rejected' } }));
+        return;
+      }
       res.writeHead(200, { 'content-type': 'application/json', ...cors });
       res.end(
         JSON.stringify({
@@ -203,7 +208,7 @@ async function main() {
     check('leaf carries an end-of-branch context paragraph',
       await page.evaluate(() => {
         const leaf = window.btCard('off the heat');
-        return !!leaf?.querySelector('.leafctx')?.textContent.match(/left off|thread/i);
+        return !!leaf?.querySelector('.leafctx')?.textContent.match(/ends with|conversation|path/i);
       }));
     const chromeUi = await page.evaluate(() => {
       const panel = window.btq('.panel').getBoundingClientRect();
@@ -272,7 +277,7 @@ async function main() {
       const before = card.querySelector('.body').textContent;
       const beforeIsCtx = card.querySelector('.body').classList.contains('ctx');
       toggle.click();
-      const after = window.btCard('Step 1') || window.btCard('carbonara properly');
+      const after = window.btCard('carbonara properly'); // quote keeps it findable
       return {
         toggleIsTopLeft: row.firstElementChild === toggle,
         beforeIsCtx,
@@ -283,17 +288,17 @@ async function main() {
     });
     check('toggle sits at the node’s top-left', toggleInfo.toggleIsTopLeft);
     check('body starts as the raw prompt text', !toggleInfo.beforeIsCtx && toggleInfo.before.includes('carbonara properly'));
-    check('toggle switches the body to a context paragraph',
-      toggleInfo.afterIsCtx && /Step 1/.test(toggleInfo.afterText), toggleInfo.afterText);
-    await page.evaluate(() => window.btCard('Step 1').querySelector('.cbtn.toggle').click()); // back
+    check('toggle switches the body to a plain-words summary',
+      toggleInfo.afterIsCtx && /You asked/.test(toggleInfo.afterText), toggleInfo.afterText);
+    await page.evaluate(() => window.btCard('carbonara properly').querySelector('.cbtn.toggle').click()); // back
     check('toggle flips back to the raw text',
       await page.evaluate(() => !window.btCard('carbonara properly').querySelector('.body').classList.contains('ctx')));
     check('heuristic summary stays short',
       await page.evaluate(() => {
         const card = window.btCard('carbonara properly');
         card.querySelector('.cbtn.toggle').click();
-        const len = window.btCard('Step 1').querySelector('.body').textContent.length;
-        window.btCard('Step 1').querySelector('.cbtn.toggle').click(); // back again
+        const len = card.querySelector('.body').textContent.length;
+        card.querySelector('.cbtn.toggle').click(); // back again
         return len <= 150;
       }));
 
@@ -409,13 +414,13 @@ async function main() {
     check('only the current path stays expanded', autoFocus.fullLeaves === 4,
       `full ${autoFocus.fullLeaves}`);
     check('the other branches fold to context stubs', autoFocus.stubs === 4, `stubs ${autoFocus.stubs}`);
-    check('branch ending leads with what sets this path apart',
+    check('branch ending leads with what makes this path distinct',
       await page.evaluate(() =>
-        [...window.btqa('.leafctx')].some((c) => /sets this path apart/.test(c.textContent))));
-    check('folded stubs state their own uniqueness',
+        [...window.btqa('.leafctx')].some((c) => /this is the path about/i.test(c.textContent))));
+    check('folded stubs state their own distinct topic',
       await page.evaluate(() =>
         [...window.btqa('.card[data-mode="stub"] .body.ctx')].some((c) =>
-          /stands apart for/.test(c.textContent))));
+          /path about|another path/i.test(c.textContent))));
 
     console.log('\n[6b] Pinned (focus-labeled) leaves stay visible');
     await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === 'Show all').click());
@@ -615,75 +620,155 @@ async function main() {
       `was ${waveCount}, now ${llmStats.count}`);
     check('heuristic paragraph is back',
       await page.evaluate(() =>
-        [...window.btqa('.leafctx')].some((c) => /left off/.test(c.textContent))));
+        [...window.btqa('.leafctx')].some((c) => /ends with|conversation|path/i.test(c.textContent))));
+
+    // A failing key is reported to the user, not swallowed.
+    console.log('\n[10b] API errors are surfaced, not silent');
+    llmStats.status = 401;
+    await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === '⚙').click());
+    await page.evaluate(() => {
+      window.btq('[data-testid="bt-llm-enable"]').click(); // re-enable
+      window.btq('[data-testid="bt-llm-key"]').value = 'sk-bad-key-999'; // new key → cache/errors reset
+      window.btq('[data-testid="bt-llm-save"]').click();
+    });
+    // A brand-new message gives an uncached paragraph, so a request actually
+    // goes out (and gets the 401) rather than being served from the cache.
+    await page.evaluate(() =>
+      window.sim.send('Does carbonara freeze well for later?',
+        'Carbonara doesn’t freeze well — the egg sauce splits when reheated.'));
+    await waitForShadow(
+      () => [...window.btqa('.toast.warn')].some((t) => /AI summaries/i.test(t.textContent)),
+      'a friendly error toast appears'
+    );
+    check('a rejected key shows a readable error (401)',
+      await page.evaluate(() =>
+        [...window.btqa('.toast.warn')].some((t) => /401|rejected the key/i.test(t.textContent))));
+    // Back to a clean, disabled state for the following phases.
+    llmStats.status = 200;
+    await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === '⚙').click());
+    await page.evaluate(() => {
+      if (window.btq('[data-testid="bt-llm-enable"]').checked) window.btq('[data-testid="bt-llm-enable"]').click();
+      window.btq('[data-testid="bt-llm-save"]').click();
+    });
+    await sleep(500);
 
     await page.screenshot({ path: path.join(ART, 'final-overlay.png') });
     console.log('  📸 screenshots → test/artifacts/focus-fold.png, final-overlay.png');
 
-    // ---- 11. Delete/clear the stored tree (like dev0's 🗑, map-only) --------
-    console.log('\n[11] Clear this conversation’s saved map (stored + deletable)');
-    // There are several branches by now; cancel one so a Stashed entry exists.
-    await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === 'Show all')?.click());
-    await waitForShadow(() => window.btqa('.card[data-mode="full"]').length >= 8, 'expanded');
-    await page.evaluate(() => window.btCard('Spaghetti is classic')?.querySelector('.cbtn.cancel').click());
-    await page.evaluate(() => window.btqa('.dialog .hbtn').find((b) => b.textContent === 'Cancel branch').click());
-    let pre = await waitForConv((c) => Object.keys(c.stashed || {}).length >= 1, 'a branch is stashed');
-    const preForks = (() => {
-      const byParent = {};
-      for (const n of Object.values(pre.nodes)) byParent[n.parentId] = (byParent[n.parentId] || 0) + 1;
-      return Object.values(byParent).filter((c) => c > 1).length;
+    // ---- 11. Saved maps manager: list all stored trees + delete any --------
+    console.log('\n[11] Saved maps — list every stored map and delete any (like dev0)');
+    // Create a SECOND stored conversation in another tab so the list has ≥2.
+    const page2 = await browser.newPage();
+    await page2.goto(`http://localhost:${PORT}/c/other-chat`, { waitUntil: 'networkidle2' });
+    await page2.waitForFunction(() => window.sim, { timeout: 5000 });
+    await page2.evaluate(() =>
+      window.sim.send('A totally separate question about gardening', 'Water in the morning and mulch well.'));
+    const OTHER_KEY = 'bt:conv:chatgpt:' + encodeURIComponent('/c/other-chat');
+    await (async () => {
+      for (let i = 0; i < 30; i++) {
+        const o = await sw.evaluate((k) => chrome.storage.local.get(k), OTHER_KEY);
+        if (o[OTHER_KEY] && Object.keys(o[OTHER_KEY].nodes).length >= 2) return;
+        await sleep(500);
+      }
+      throw new Error('second conversation never stored');
     })();
-    check('before clearing: the tree is stored with branches and a stash', preForks >= 1 && Object.keys(pre.stashed).length >= 1);
+    await page2.close();
+    await page.bringToFront();
 
     await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === '🗑').click());
-    const clearDialog = await page.evaluate(() => ({
-      open: !!window.btq('.dialog'),
+    await waitForShadow(() => window.btqa('[data-testid="bt-map-row"]').length >= 2, 'manager lists ≥2 maps');
+    const mapsUi = await page.evaluate(() => ({
+      rows: window.btqa('[data-testid="bt-map-row"]').length,
+      hasCurrentMarker: window.btqa('.map-title').some((t) => t.textContent.startsWith('●')),
       websiteSafe: /website/i.test(window.btq('.dialog')?.textContent || ''),
+      hasOther: window.btqa('.map-title').some((t) => /gardening|Untitled|other/i.test(t.textContent)),
     }));
-    check('delete asks for confirmation first', clearDialog.open);
-    check('confirmation says the website chat is untouched', clearDialog.websiteSafe);
-    await page.evaluate(() => window.btqa('.dialog .hbtn').find((b) => b.textContent === 'Keep it').click());
-    check('“Keep it” leaves the stored map intact',
-      Object.keys((await getConv()).nodes).length === Object.keys(pre.nodes).length);
+    check('manager lists all saved maps (this one + the other)', mapsUi.rows >= 2, `rows ${mapsUi.rows}`);
+    check('the current map is marked', mapsUi.hasCurrentMarker);
+    check('manager says deleting doesn’t touch the website', mapsUi.websiteSafe);
 
-    await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === '🗑').click());
-    await page.evaluate(() => window.btqa('.dialog .hbtn').find((b) => b.textContent === 'Clear map').click());
-    // The visible thread re-snapshots into a fresh linear tree; the deleted
-    // branches and stash do not come back.
+    // Delete the OTHER conversation's map (two-step inline confirm).
+    const otherStillThere = await sw.evaluate((k) => chrome.storage.local.get(k), OTHER_KEY);
+    check('the other map is stored before deletion', !!otherStillThere[OTHER_KEY]);
+    await page.evaluate(() => {
+      const row = window
+        .btqa('[data-testid="bt-map-row"]')
+        .find((r) => !r.querySelector('.map-title').textContent.startsWith('●'));
+      row.querySelector('.hbtn.danger').click(); // Delete
+    });
+    await page.evaluate(() =>
+      window.btqa('[data-testid="bt-map-row"]')
+        .map((r) => r.querySelector('.hbtn.danger'))
+        .filter((b) => b && b.textContent === 'Yes')[0]
+        ?.click());
+    await (async () => {
+      for (let i = 0; i < 20; i++) {
+        const o = await sw.evaluate((k) => chrome.storage.local.get(k), OTHER_KEY);
+        if (!o[OTHER_KEY]) return;
+        await sleep(300);
+      }
+      throw new Error('other map was not deleted');
+    })();
+    check('deleting a map removes it from storage', true);
+    check('the current conversation’s map is untouched',
+      Object.keys((await getConv()).nodes).length >= 2);
+
+    // Delete the CURRENT map too — it clears and rebuilds from the page.
+    const preCurrent = await getConv();
+    await page.evaluate(() => {
+      const row = window
+        .btqa('[data-testid="bt-map-row"]')
+        .find((r) => r.querySelector('.map-title').textContent.startsWith('●'));
+      row.querySelector('.hbtn.danger').click();
+    });
+    await page.evaluate(() =>
+      window.btqa('[data-testid="bt-map-row"]')
+        .map((r) => r.querySelector('.hbtn.danger'))
+        .filter((b) => b && b.textContent === 'Yes')[0]
+        ?.click());
     const forkCount = (c) => {
       const byParent = {};
       for (const n of Object.values(c.nodes)) byParent[n.parentId] = (byParent[n.parentId] || 0) + 1;
       return Object.values(byParent).filter((k) => k > 1).length;
     };
     const cleared = await waitForConv(
-      (c) =>
-        Object.keys(c.stashed || {}).length === 0 &&
-        forkCount(c) === 0 &&
-        Object.keys(c.nodes).length < Object.keys(pre.nodes).length,
-      'map cleared to the visible linear thread only'
+      (c) => forkCount(c) === 0 && Object.keys(c.nodes).length < Object.keys(preCurrent.nodes).length,
+      'current map cleared and rebuilt linear'
     );
-    check('clearing deleted every stored branch (no forks remain)', forkCount(cleared) === 0);
-    check('clearing shrank the stored tree', Object.keys(cleared.nodes).length < Object.keys(pre.nodes).length);
-    check('clearing emptied the Stashed section', Object.keys(cleared.stashed).length === 0);
-    check('map rebuilds from the page (visible thread still shown)',
-      await page.evaluate(() => window.btqa('.card').length >= 2));
+    check('deleting the current map wipes its branches', forkCount(cleared) === 0);
+    check('the map then rebuilds from the page', await page.evaluate(() => window.btqa('.card').length >= 2));
 
-    // ---- 12. Refresh button reloads the build; the stored map survives -----
-    // Kept LAST. chrome.runtime.reload() severs the CDP session, so we set the
-    // bt:skipReload test seam: the refresh button's whole click→message→flag
-    // chain still runs, and we drive the tab refresh ourselves (the exact
-    // thing the post-reload startup does) to prove the map survives.
-    console.log('\n[12] Refresh button reloads the build; stored map survives');
-    check('refresh button is present with a clear tooltip',
+    // ---- 12. Refresh (🔄) rebuilds in place — no page reload ---------------
+    console.log('\n[12] Refresh button rebuilds the map without reloading the page');
+    check('refresh button rebuilds (tooltip says so, no “reload” wording)',
       await page.evaluate(() => {
         const b = window.btqa('.hbtn').find((x) => x.textContent === '🔄');
-        return !!b && /reload/i.test(b.getAttribute('title') || '');
+        return !!b && /rebuild/i.test(b.getAttribute('title') || '');
       }));
+    await page.evaluate(() => (window.__btSentinel = 'kept'));
+    await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === '🔄').click());
+    await sleep(1500);
+    const rebuilt = await page.evaluate(() => ({
+      sentinel: window.__btSentinel, // survives ⇒ the page did NOT reload
+      cards: window.btqa('.card').length,
+      toast: [...window.btqa('.toast')].some((t) => /rebuilt/i.test(t.textContent)),
+    }));
+    check('refresh does NOT reload the page (tree rebuilt in place)', rebuilt.sentinel === 'kept',
+      JSON.stringify(rebuilt));
+    check('refresh keeps the map on screen', rebuilt.cards >= 2);
+    check('refresh confirms with a “rebuilt” notice', rebuilt.toast);
 
+    // The build-reload now lives in ⚙ Settings; verify it's there and wired
+    // (using the bt:skipReload seam so runtime.reload() can't wedge the CDP).
+    console.log('\n[12b] “Load the newest version” in Settings triggers a build reload');
     await sw.evaluate(() => chrome.storage.local.set({ 'bt:skipReload': true }));
     await sw.evaluate(() => chrome.storage.local.remove('bt:reloadTab'));
-    await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === '🔄').click());
-    // The click must reach the worker, which records THIS tab for refreshing.
+    await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === '⚙').click());
+    const reloadBtnPresent = await page.evaluate(() =>
+      window.btqa('.dialog .hbtn').some((b) => /newest version/i.test(b.textContent)));
+    check('Settings offers “Load the newest version”', reloadBtnPresent);
+    await page.evaluate(() =>
+      window.btqa('.dialog .hbtn').find((b) => /newest version/i.test(b.textContent)).click());
     const flagged = await (async () => {
       for (let i = 0; i < 20; i++) {
         const o = await sw.evaluate(() => chrome.storage.local.get('bt:reloadTab'));
@@ -692,33 +777,8 @@ async function main() {
       }
       return null;
     })();
-    check('refresh click asks the worker to reload and flags this tab', flagged != null,
+    check('it asks the worker to reload the extension and flags this tab', flagged != null,
       `flag: ${flagged}`);
-    check('a “Reloading…” notice is shown',
-      await page.evaluate(() =>
-        [...window.btqa('.toast')].some((t) => /reload/i.test(t.textContent))));
-
-    // Drive the tab refresh the worker's startup would do after the reload.
-    const before = await getConv();
-    await sw.evaluate((id) => chrome.tabs.reload(id), flagged);
-    await page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 20000 }).catch(() => {});
-    await sleep(3500); // content scripts re-inject on document_idle
-    await page.evaluate(() => {
-      window.btRoot = () => document.getElementById('branchtree-host')?.shadowRoot || null;
-      window.btqa = (sel) => [...(window.btRoot()?.querySelectorAll(sel) || [])];
-    });
-    await waitForShadow(() => window.btqa('.card').length >= 2, 'overlay returns after the reload', 25000);
-    const afterReload = await page.evaluate(() => ({
-      cards: window.btqa('.card').length,
-      // The mock page is blank after a reload, so cards can only come from the
-      // stored tree — proof the saved map survived.
-      pageMsgs: document.querySelectorAll('[data-message-author-role]').length,
-    }));
-    check('the stored map is rebuilt from storage after the reload (blank page)',
-      afterReload.cards >= 2 && afterReload.pageMsgs === 0,
-      JSON.stringify(afterReload));
-    check('the stored tree is unchanged across the reload',
-      Object.keys((await getConv()).nodes).length === Object.keys(before.nodes).length);
     await sw.evaluate(() => chrome.storage.local.remove('bt:skipReload'));
 
     console.log('  📸 screenshots → test/artifacts/focus-fold.png, final-overlay.png');

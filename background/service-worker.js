@@ -104,11 +104,31 @@ async function summarize(msg) {
       ],
     }),
     signal: AbortSignal.timeout(12000),
+  }).catch((e) => {
+    // Turn network/timeout failures into a readable result, not a throw.
+    return { ok: false, __netError: e?.name === 'TimeoutError' ? 'timeout' : 'network' };
   });
-  if (!res.ok) return { ok: false, error: 'API error ' + res.status };
+  if (res.__netError) {
+    return {
+      ok: false,
+      error:
+        res.__netError === 'timeout'
+          ? 'OpenAI took too long to respond.'
+          : 'Couldn’t reach OpenAI — check your internet connection.',
+    };
+  }
+  if (!res.ok) {
+    await res.text().catch(() => '');
+    let error = `OpenAI request failed (${res.status}).`;
+    if (res.status === 401) error = 'OpenAI rejected the key (401). Re-check it in ⚙ Settings.';
+    else if (res.status === 429) error = 'OpenAI is rate-limiting or the account is out of credit (429).';
+    else if (res.status === 404) error = 'That model isn’t available for this key (404).';
+    else if (res.status >= 500) error = 'OpenAI had a server error — try again shortly.';
+    return { ok: false, error };
+  }
   const data = await res.json();
   const text = data.choices?.[0]?.message?.content?.replace(/\s+/g, ' ').trim();
-  return text ? { ok: true, text } : { ok: false, error: 'empty completion' };
+  return text ? { ok: true, text } : { ok: false, error: 'OpenAI returned an empty summary.' };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {

@@ -80,7 +80,7 @@
     ensureHighlightStyle();
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     el.classList.add('branchtree-highlight');
-    setTimeout(() => el.classList.remove('branchtree-highlight'), 3500);
+    setTimeout(() => el.classList.remove('branchtree-highlight'), 6000);
   }
 
   /** Scroll to a stored node if it is visible on the page right now. */

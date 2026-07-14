@@ -207,6 +207,12 @@
       background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.22);
       border-radius: 8px; color: #eef2ef; font-size: 11px;
     }
+    .maps { max-height: 46vh; overflow-y: auto; margin: 6px 0 12px; }
+    .map-row { display: flex; align-items: center; gap: 8px; padding: 7px 2px; border-top: 1px solid rgba(255,255,255,0.1); }
+    .map-info { flex: 1 1 auto; min-width: 0; }
+    .map-title { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .map-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; }
+    .dialog .subhead { font-size: 11px; font-weight: 600; margin: 12px 0 4px; color: #cfe3d8; }
   `;
 
   // ---------------------------------------------------------------------------
@@ -702,38 +708,85 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Clear this conversation's saved map (delete the stored tree — like dev0's
-  // 🗑, and just like it, map-only: the chat on the website is never touched)
+  // Saved maps: list every stored conversation map and delete any of them —
+  // like dev0's conversation list + 🗑. Map-only: deleting never touches the
+  // chat on the website, only BranchTree's saved copy.
   // ---------------------------------------------------------------------------
 
-  function confirmClear() {
+  async function openSavedMaps() {
     closeDialog();
     const scrim = el('div', { class: 'dialog-scrim' });
-    const keep = el('button', { class: 'hbtn', text: 'Keep it', onclick: () => closeDialog() });
-    const clear = el('button', {
-      class: 'hbtn danger',
-      text: 'Clear map',
-      onclick: () => {
-        closeDialog();
-        callbacks.onClearMap?.();
-      },
-    });
-    scrim.appendChild(
-      el('div', { class: 'dialog' }, [
-        el('h3', { text: 'Clear this map?' }),
-        el('p', {
-          text:
-            'This deletes BranchTree’s saved map for this conversation — every branch ' +
-            'and anything in Stashed. It does not change the chat on the website. The map ' +
-            'will start filling in again from whatever is on the page now.',
-        }),
-        el('div', { class: 'row' }, [keep, clear]),
-      ])
-    );
+    const listBox = el('div', { class: 'maps', text: 'Loading…' });
+    const dialog = el('div', { class: 'dialog' }, [
+      el('h3', { text: 'Saved maps' }),
+      el('p', {
+        text:
+          'Every conversation BranchTree has mapped is saved here on your computer. ' +
+          'Delete any you don’t need — it only clears the map, never the chat on the website.',
+      }),
+      listBox,
+      el('div', { class: 'row' }, [
+        el('button', { class: 'hbtn', text: 'Close', onclick: () => closeDialog() }),
+      ]),
+    ]);
+    scrim.appendChild(dialog);
     scrim.addEventListener('click', (e) => e.target === scrim && closeDialog());
     ui.panel.appendChild(scrim);
     ui.panel.classList.add('awake');
-    clear.focus();
+    await refreshMapsList(listBox);
+  }
+
+  async function refreshMapsList(listBox) {
+    const maps = (await callbacks.getSavedMaps?.()) || [];
+    listBox.replaceChildren();
+    if (maps.length === 0) {
+      listBox.appendChild(el('div', { class: 'fine', text: 'No saved maps yet.' }));
+      return;
+    }
+    for (const mp of maps) {
+      const row = el('div', { class: 'map-row', 'data-testid': 'bt-map-row' });
+      const info = el('div', { class: 'map-info' }, [
+        el('div', {
+          class: 'map-title',
+          text: (mp.current ? '● ' : '') + (mp.title || 'Untitled chat'),
+        }),
+        el('div', {
+          class: 'fine',
+          text:
+            `${H().PLATFORM_NAMES[mp.platform] || mp.platform} · ${mp.nodes} step${mp.nodes === 1 ? '' : 's'}` +
+            (mp.current ? ' · this chat' : '') +
+            (mp.updatedAt ? ` · ${H().timeAgo(mp.updatedAt)}` : ''),
+        }),
+      ]);
+      const actions = el('div', { class: 'map-actions' });
+      const del = el('button', {
+        class: 'hbtn danger',
+        text: 'Delete',
+        onclick: () => {
+          actions.replaceChildren(
+            el('span', { class: 'fine', text: 'Sure? ' }),
+            el('button', {
+              class: 'hbtn danger',
+              text: 'Yes',
+              onclick: async () => {
+                await callbacks.onDeleteMap?.(mp.key);
+                await refreshMapsList(listBox);
+              },
+            }),
+            el('button', {
+              class: 'hbtn',
+              text: 'No',
+              onclick: () => {
+                actions.replaceChildren(del);
+              },
+            })
+          );
+        },
+      });
+      actions.appendChild(del);
+      row.append(info, actions);
+      listBox.appendChild(row);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -776,7 +829,20 @@
           class: 'fine',
           text: 'Your key is saved only in your browser and is only used when this is on.',
         }),
-        el('div', { class: 'row' }, [
+        el('div', { class: 'subhead', text: 'After an update' }),
+        el('div', {
+          class: 'fine',
+          text: 'Got a new version of BranchTree? This loads it (the page will reload once).',
+        }),
+        el('button', {
+          class: 'hbtn',
+          text: '⤓ Load the newest version',
+          onclick: () => {
+            closeDialog();
+            callbacks.onReloadBuild?.();
+          },
+        }),
+        el('div', { class: 'row', style: 'margin-top:12px;' }, [
           el('button', { class: 'hbtn', text: 'Close', onclick: () => closeDialog() }),
           el('button', {
             class: 'hbtn',
@@ -966,16 +1032,16 @@
     const refreshBtn = el('button', {
       class: 'hbtn',
       text: '🔄',
-      title: 'Reload BranchTree — use this after an update to load the newest version',
-      'aria-label': 'Reload BranchTree',
-      onclick: () => callbacks.onReloadBuild?.(),
+      title: 'Rebuild the map from what’s on the page now (no page reload)',
+      'aria-label': 'Rebuild the map',
+      onclick: () => callbacks.onRebuildMap?.(),
     });
     const deleteBtn = el('button', {
       class: 'hbtn',
       text: '🗑',
-      title: 'Clear this conversation’s saved map',
-      'aria-label': 'Clear this map',
-      onclick: () => confirmClear(),
+      title: 'Saved maps — see and delete your stored conversation maps',
+      'aria-label': 'Saved maps',
+      onclick: () => openSavedMaps(),
     });
     const settingsBtn = el('button', {
       class: 'hbtn',

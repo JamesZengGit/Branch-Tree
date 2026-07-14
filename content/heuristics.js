@@ -87,6 +87,25 @@
     return trunc(m ? m[0] : s, max);
   }
 
+  /**
+   * The most representative line of a message. For a user message the real
+   * ask is usually a question near the end (long prompts open with role /
+   * context preamble like "Your role: a friend with decades of experience…"),
+   * so we prefer the last question; for a reply, the opening sentence is the
+   * point. This is what stops summaries from quoting boilerplate preambles.
+   */
+  function keyLine(text, role, max = 95) {
+    const s = clean(text);
+    if (!s) return '';
+    const sentences = s.match(/[^.!?]+[.!?]+/g) || [s];
+    if (role === 'user') {
+      const q = [...sentences].reverse().find((x) => x.includes('?'));
+      const pick = q || sentences[sentences.length - 1] || s;
+      return trunc(pick.trim(), max);
+    }
+    return firstSentence(text, max);
+  }
+
   function timeAgo(ts) {
     if (!ts) return '';
     const s = Math.floor((Date.now() - ts) / 1000);
@@ -150,16 +169,13 @@
   function nodeContext(state, nodeId) {
     const node = state.nodes[nodeId];
     if (!node) return '';
-    const path = T().pathToNode(state, nodeId);
     const kids = T().childrenOf(state, nodeId);
-    const kw = keywords([node.text]);
-    const parts = [];
-    const who = node.role === 'user' ? 'you wrote' : `${PLATFORM_NAMES[state.platform] || 'the'} reply`;
-    parts.push(
-      `Step ${path.length} · ${who}${kw.length ? `, about ${kw.slice(0, 2).join(', ')}` : ''}: “${firstSentence(node.text, 60)}”`
-    );
-    if (kids.length > 1) parts.push(`Splits into ${kids.length} paths after this.`);
-    return parts.join(' ');
+    let s =
+      node.role === 'user'
+        ? `You asked: “${keyLine(node.text, 'user')}”`
+        : `${PLATFORM_NAMES[state.platform] || 'The reply'} answered: “${keyLine(node.text, 'assistant')}”`;
+    if (kids.length > 1) s += ` This is where it splits into ${kids.length} paths.`;
+    return s;
   }
 
   /**
@@ -179,20 +195,22 @@
       const ownTexts = path.slice(fork.step - 1).map((n) => n.text);
       const sibTexts = siblingsOf(state, fork.node.id).flatMap((s) => subtreeTexts(state, s.id));
       const uniq = distinctiveKeywords(ownTexts, sibTexts);
-      if (uniq.length) parts.push(`What sets this path apart: ${uniq.join(', ')}.`);
-      parts.push(forkPhrase(state, fork));
+      parts.push(
+        uniq.length
+          ? `This is the path about ${uniq.join(', ')}.`
+          : `One of a few paths that start from the same point.`
+      );
     } else {
       const kw = keywords(path.map((n) => n.text));
-      if (kw.length) parts.push(`This thread is about ${kw.join(', ')}.`);
-      parts.push(`It's the main line of this conversation — no splits above it.`);
+      parts.push(kw.length ? `This conversation is about ${kw.join(', ')}.` : `Your conversation so far.`);
     }
 
     parts.push(
       last.role === 'assistant'
-        ? `It left off with ${speaker(state, last)}'s reply: “${firstSentence(last.text)}”`
-        : `It left off with your message: “${firstSentence(last.text)}” — no reply yet.`
+        ? `It ends with the reply: “${keyLine(last.text, 'assistant')}”`
+        : `It ends with your message: “${keyLine(last.text, 'user')}” — no reply yet.`
     );
-    parts.push(`${path.length} step${path.length === 1 ? '' : 's'} · last active ${timeAgo(last.lastSeenAt || last.createdAt)}.`);
+    parts.push(`${path.length} step${path.length === 1 ? '' : 's'} · ${timeAgo(last.lastSeenAt || last.createdAt)}.`);
     return parts.join(' ');
   }
 
@@ -211,11 +229,13 @@
     if (sibs.length > 0) {
       const uniq = distinctiveKeywords(texts, sibs.flatMap((s) => subtreeTexts(state, s.id)));
       parts.push(
-        `A path that stands apart for ${uniq.length ? uniq.join(', ') : 'its own take'}, starting: “${firstSentence(node.text, 70)}”`
+        uniq.length
+          ? `The path about ${uniq.join(', ')} — starts: “${keyLine(node.text, node.role, 70)}”`
+          : `Another path — starts: “${keyLine(node.text, node.role, 70)}”`
       );
     } else {
       const kw = keywords(texts);
-      parts.push(`A path${kw.length ? ` about ${kw.join(', ')}` : ''}, starting: “${firstSentence(node.text, 70)}”`);
+      parts.push(`A path${kw.length ? ` about ${kw.join(', ')}` : ''} — starts: “${keyLine(node.text, node.role, 70)}”`);
     }
     if (below.length > 0) {
       parts.push(
@@ -233,6 +253,7 @@
     keywords,
     distinctiveKeywords,
     firstSentence,
+    keyLine,
     trunc,
     timeAgo,
     forkAbove,

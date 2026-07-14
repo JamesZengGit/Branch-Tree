@@ -56,6 +56,7 @@
     persistTimer = setTimeout(() => {
       state.title = document.title.replace(/ [-—|] (ChatGPT|Claude|Grok).*$/i, '').trim();
       state.url = location.href;
+      state.updatedAt = Date.now();
       chrome.storage.local.set({ [storageKey]: state }).catch(() => {});
     }, 150);
   }
@@ -231,11 +232,31 @@
     overlay.render(state); // re-render so paragraphs upgrade (or fall back)
   });
 
-  // Refresh button → reload the extension from disk (pick up an update) and
-  // refresh this tab. The worker handles the reload; our context is about to
-  // be torn down, so a rejection here is expected, not an error.
+  // Refresh button (🔄) → rebuild the map from what's on the page right now,
+  // in place. No page reload, no data loss: it just forces a fresh read and
+  // re-render (handy if the map ever looks out of date).
+  function onRebuildMap() {
+    resetSnapshotGate();
+    overlay.render(state);
+    // Force an immediate read that bypasses the two-sighting stability gate.
+    let messages;
+    try {
+      messages = adapter.getMessages();
+    } catch {
+      messages = [];
+    }
+    messages = messages.filter((m) => !(m.role === 'assistant' && isTransientText(m.text)));
+    if (messages.length && !threadInEditMode(messages)) {
+      acceptSnapshot(messages);
+    }
+    overlay.showToast('Map rebuilt from what’s on the page.');
+  }
+
+  // Settings → "Load the newest version": reload the extension from disk (pick
+  // up an update) and refresh this tab. The worker handles the reload; our
+  // context is about to be torn down, so a rejection here is expected.
   function onReloadBuild() {
-    overlay.showToast('Reloading BranchTree…', { key: 'reload', sticky: true });
+    overlay.showToast('Loading the newest version…', { key: 'reload', sticky: true });
     chrome.runtime.sendMessage({ type: 'BT_RELOAD_BUILD' }).catch(() => {
       overlay.showToast(
         'Couldn’t reload on its own — open chrome://extensions and click the reload arrow.',
@@ -244,19 +265,45 @@
     });
   }
 
-  // Delete/clear the stored tree for this conversation (map-only, like dev0).
-  async function onClearMap() {
+  // Saved-maps manager: list every stored conversation map.
+  async function getSavedMaps() {
+    let all = {};
     try {
-      await chrome.storage.local.remove(storageKey);
+      all = await chrome.storage.local.get(null);
+    } catch {
+      return [];
+    }
+    const maps = [];
+    for (const [key, v] of Object.entries(all)) {
+      if (!key.startsWith('bt:conv:') || !v || typeof v !== 'object') continue;
+      maps.push({
+        key,
+        title: v.title || '',
+        platform: v.platform || 'chatgpt',
+        nodes: Object.keys(v.nodes || {}).length,
+        updatedAt: v.updatedAt || 0,
+        current: key === storageKey,
+      });
+    }
+    maps.sort((a, b) => Number(b.current) - Number(a.current) || b.updatedAt - a.updatedAt);
+    return maps;
+  }
+
+  // Delete one saved map (map-only, like dev0's 🗑). If it's the one we're on,
+  // reset in memory too and let it rebuild from the page.
+  async function onDeleteMap(key) {
+    try {
+      await chrome.storage.local.remove(key);
     } catch {
       /* storage unavailable */
     }
-    state = freshState();
-    resetSnapshotGate();
-    stashTypingWarnedFor = null;
-    overlay.render(state);
-    overlay.showToast('Map cleared. It’ll fill in again from what’s on the page.');
-    setTimeout(takeSnapshot, 400); // rebuild from the visible thread
+    if (key === storageKey) {
+      state = freshState();
+      resetSnapshotGate();
+      stashTypingWarnedFor = null;
+      overlay.render(state);
+      setTimeout(takeSnapshot, 400); // rebuild from the visible thread
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -331,9 +378,15 @@
       onUiState: saveUiState,
       onSaveLlmConfig,
       onReloadBuild,
-      onClearMap,
+      onRebuildMap,
+      getSavedMaps,
+      onDeleteMap,
     });
-    await llm.init({ getState: () => state, persist });
+    await llm.init({
+      getState: () => state,
+      persist,
+      onError: (msg) => overlay.showToast(`AI summaries: ${msg}`, { warn: true, key: 'llm-error' }),
+    });
     try {
       const { ['bt:ui']: uiState } = await chrome.storage.local.get('bt:ui');
       if (uiState?.collapsed) overlay.setCollapsed(true);

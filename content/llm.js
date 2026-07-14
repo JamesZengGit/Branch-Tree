@@ -19,9 +19,10 @@
   const MAX_INFLIGHT = 2;
 
   let config = null; // {enabled, apiKey, model?, endpoint?}
-  let hooks = { getState: () => null, persist: () => {} };
+  let hooks = { getState: () => null, persist: () => {}, onError: () => {} };
   const pending = new Map(); // hash -> [callback]
   const failed = new Set(); // hashes that errored this session — don't retry
+  const shownErrors = new Set(); // distinct error messages already surfaced
   let inflight = 0;
   const queue = [];
 
@@ -44,6 +45,7 @@
   function reset(newConfig) {
     config = newConfig || null;
     failed.clear();
+    shownErrors.clear();
     pending.clear();
     queue.length = 0;
   }
@@ -142,6 +144,10 @@
             for (const cb of cbs) cb(res.text);
           } else if (!res?.disabled) {
             failed.add(job.hash); // API hiccup — keep the heuristic text
+            if (res?.error && !shownErrors.has(res.error)) {
+              shownErrors.add(res.error);
+              hooks.onError?.(res.error); // tell the user why it didn't work
+            }
           }
         })
         .catch(() => {
