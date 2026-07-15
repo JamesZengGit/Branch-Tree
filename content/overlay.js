@@ -167,6 +167,7 @@
       overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; word-break: break-word;
     }
     .leafctx b { font-style: normal; font-weight: 600; color: #9fc7b4; font-size: 9px; text-transform: uppercase; letter-spacing: 0.4px; display: block; }
+    .body.ctx.ai-made::before, .leafctx.ai-made b::after { content: ' ✨'; color: #ffd66b; }
 
     .stash { flex: 0 0 auto; border-top: 1px solid rgba(255,255,255,0.12); max-height: 30%; overflow-y: auto; }
     .stash-head { padding: 7px 10px 2px; font-size: 11px; font-weight: 600; color: #d8c9a3; }
@@ -327,6 +328,7 @@
     const done = (text) => {
       apply(text);
       holder.dataset.ai = '1';
+      holder.classList.add('ai-made'); // shows a ✨ so it's clearly AI-written
       holder.title = 'Summarized with your AI key';
     };
     const cached = BT.llm.paragraph(kind, state, nodeId, (text) => {
@@ -480,6 +482,7 @@
     ui.empty.classList.toggle('hidden', nodeCount > 0);
     if (nodeCount === 0) {
       ui.edges.replaceChildren();
+      updateHeader(state); // keep the 🤖/Stashed buttons in sync even when empty
       return;
     }
 
@@ -630,6 +633,10 @@
     ui.stashBtn.classList.toggle('hidden', n === 0);
     if (n === 0) view.stashOpen = false;
     ui.stash.classList.toggle('hidden', !view.stashOpen || n === 0);
+
+    const aiOn = !!BT.llm?.enabled();
+    ui.aiBtn.classList.toggle('on', aiOn);
+    ui.aiBtn.textContent = aiOn ? '🤖 AI on' : '🤖 AI off';
   }
 
   // ---------------------------------------------------------------------------
@@ -787,6 +794,22 @@
       row.append(info, actions);
       listBox.appendChild(row);
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // The 🤖 AI on/off toggle (manual open/close). Needs a key: without one, it
+  // sends the user to Settings to paste it; with one, it flips on/off and the
+  // orchestrator reports back whether it actually worked.
+  // ---------------------------------------------------------------------------
+
+  function onAiToggleClick() {
+    const cfg = BT.llm?.getConfig();
+    if (!cfg?.apiKey) {
+      showToast('First paste your OpenAI key in Settings and Save, then press 🤖 AI.', { warn: true });
+      openSettings();
+      return;
+    }
+    callbacks.onToggleAi?.();
   }
 
   // ---------------------------------------------------------------------------
@@ -1043,6 +1066,12 @@
       'aria-label': 'Saved maps',
       onclick: () => openSavedMaps(),
     });
+    ui.aiBtn = el('button', {
+      class: 'hbtn',
+      text: '🤖 AI',
+      title: 'Turn AI summaries on or off (needs your OpenAI key)',
+      onclick: () => onAiToggleClick(),
+    });
     const settingsBtn = el('button', {
       class: 'hbtn',
       text: '⚙',
@@ -1063,6 +1092,7 @@
       ui.focusBtn,
       ui.showAllBtn,
       ui.stashBtn,
+      ui.aiBtn,
       refreshBtn,
       deleteBtn,
       settingsBtn,

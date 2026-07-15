@@ -550,6 +550,12 @@ async function main() {
     console.log('\n[10] Optional LLM summaries — off by default, opt-in with your own key');
     check('zero LLM requests in the default configuration (whole run so far)',
       llmStats.count === 0, `count ${llmStats.count}`);
+    check('🤖 AI toggle is present and shows OFF by default',
+      await page.evaluate(() => window.btqa('.hbtn').some((b) => /🤖 AI off/.test(b.textContent))));
+    // Pressing 🤖 with no key yet sends you to Settings.
+    await page.evaluate(() => window.btqa('.hbtn').find((b) => /🤖/.test(b.textContent)).click());
+    check('pressing 🤖 with no key opens Settings to add one',
+      await page.evaluate(() => !!window.btq('[data-testid="bt-llm-key"]')));
 
     await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === '⚙').click());
     check('settings dialog opens with a key field',
@@ -605,7 +611,26 @@ async function main() {
     check('re-render reuses cached summaries (no new requests)', llmStats.count === waveCount,
       `was ${waveCount}, now ${llmStats.count}`);
 
+    // The header 🤖 toggle turns AI off and back on, with clear feedback.
+    console.log('\n[10c] The 🤖 header toggle flips AI on/off with visible feedback');
+    check('🤖 shows ON while enabled',
+      await page.evaluate(() => window.btqa('.hbtn').some((b) => /🤖 AI on/.test(b.textContent))));
+    await page.evaluate(() => window.btqa('.hbtn').find((b) => /🤖/.test(b.textContent)).click());
+    await waitForShadow(() => window.btqa('.hbtn').some((b) => /🤖 AI off/.test(b.textContent)), '🤖 flips to off');
+    check('🤖 toggle turns AI OFF (button + a notice)',
+      await page.evaluate(() => [...window.btqa('.toast')].some((t) => /off/i.test(t.textContent))));
+    await page.evaluate(() => window.btqa('.hbtn').find((b) => /🤖/.test(b.textContent)).click());
+    await waitForShadow(
+      () => [...window.btqa('.toast')].some((t) => /AI summaries are on/i.test(t.textContent)),
+      '🤖 turns AI on with a success notice'
+    );
+    check('🤖 toggle turns AI ON and confirms it worked', true);
+    check('AI-written notes are marked with ✨ (ai-made)',
+      await page.evaluate(() => window.btqa('.leafctx.ai-made, .body.ctx.ai-made').length > 0));
+
     // Turning it off falls back to on-device paragraphs, with no requests.
+    await sleep(1500);
+    const baseline = llmStats.count; // includes the 10c toggle-on probe
     await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === '⚙').click());
     await page.evaluate(() => {
       window.btq('[data-testid="bt-llm-enable"]').click(); // uncheck
@@ -616,8 +641,8 @@ async function main() {
       'paragraphs fall back to on-device summaries'
     );
     await sleep(1000);
-    check('disabled means disabled — no further requests', llmStats.count === waveCount,
-      `was ${waveCount}, now ${llmStats.count}`);
+    check('disabled means disabled — no further requests', llmStats.count === baseline,
+      `was ${baseline}, now ${llmStats.count}`);
     check('heuristic paragraph is back',
       await page.evaluate(() =>
         [...window.btqa('.leafctx')].some((c) => /ends with|conversation|path/i.test(c.textContent))));

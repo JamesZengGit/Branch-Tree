@@ -184,5 +184,28 @@
     return null;
   }
 
-  BT.llm = { init, reset, getConfig, enabled, paragraph, buildInput };
+  /**
+   * Force one fresh summary request and report the outcome, so turning AI on
+   * always gives the user a definite answer (a working summary, or the exact
+   * error) instead of silence. Result is cached on success.
+   */
+  function probe(state, nodeId, kind, cb) {
+    if (!enabled()) return cb?.(false, 'Turn on AI summaries and add a key first.');
+    const input = state?.nodes[nodeId] ? buildInput(kind, state, nodeId) : '';
+    if (!input) return cb?.(false, 'Nothing to summarize yet — chat a little first.');
+    chrome.runtime
+      .sendMessage({ type: 'BT_LLM_SUMMARIZE', kind, input })
+      .then((res) => {
+        if (res?.ok && res.text) {
+          const state2 = hooks.getState();
+          if (state2) cachePut(state2, hash(kind + '|' + input), res.text);
+          cb?.(true);
+        } else {
+          cb?.(false, res?.error || 'OpenAI didn’t return a summary.');
+        }
+      })
+      .catch(() => cb?.(false, 'Couldn’t reach OpenAI — check your connection.'));
+  }
+
+  BT.llm = { init, reset, getConfig, enabled, paragraph, probe, buildInput };
 })();

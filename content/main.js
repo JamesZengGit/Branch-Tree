@@ -252,6 +252,47 @@
     overlay.showToast('Map rebuilt from what’s on the page.');
   }
 
+  // 🤖 AI toggle: flip the summaries on/off and — crucially — report back
+  // whether it actually worked, so it's never a silent no-op. Turning on fires
+  // one real request: the user sees either a working summary or the exact error.
+  async function onToggleAi() {
+    let cfg = {};
+    try {
+      cfg = (await chrome.storage.local.get('bt:llm'))['bt:llm'] || {};
+    } catch {
+      /* storage unavailable */
+    }
+    if (!cfg.apiKey) {
+      overlay.showToast('Add your OpenAI key in ⚙ Settings first.', { warn: true });
+      return;
+    }
+    const turningOn = !cfg.enabled;
+    try {
+      await chrome.storage.local.set({ 'bt:llm': { ...cfg, enabled: turningOn } });
+    } catch {
+      /* storage unavailable */
+    }
+    // storage.onChanged applies the new config to the llm module + re-renders.
+    if (!turningOn) {
+      overlay.showToast('AI summaries are off — summaries are made privately on your device.');
+      return;
+    }
+    overlay.showToast('Turning on AI summaries — asking OpenAI…', { key: 'ai', sticky: true });
+    const leaf = (state.activePath || [])[state.activePath?.length - 1];
+    // Let the storage.onChanged handler adopt the new config first.
+    setTimeout(() => {
+      llm.probe(state, leaf, 'branch', (ok, err) => {
+        overlay.dismissToast('ai');
+        if (ok) {
+          overlay.render(state);
+          overlay.showToast('AI summaries are on ✨ — look for the ✨ notes at the end of each branch.');
+        } else {
+          overlay.showToast(`AI summaries couldn’t start: ${err}`, { warn: true, key: 'llm-error' });
+        }
+      });
+    }, 150);
+  }
+
   // Settings → "Load the newest version": reload the extension from disk (pick
   // up an update) and refresh this tab. The worker handles the reload; our
   // context is about to be torn down, so a rejection here is expected.
@@ -377,6 +418,7 @@
       onRestoreBranch,
       onUiState: saveUiState,
       onSaveLlmConfig,
+      onToggleAi,
       onReloadBuild,
       onRebuildMap,
       getSavedMaps,
