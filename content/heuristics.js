@@ -106,6 +106,30 @@
     return firstSentence(text, max);
   }
 
+  /**
+   * Break an information-dense message into a few key points. Prefers the
+   * message's own structure — markdown bullets, numbered items, headings, or
+   * "**Bold:** …" leads — and falls back to its top sentences. Parses the RAW
+   * text (before clean(), which strips markdown and collapses newlines).
+   */
+  function keyPoints(text, maxPoints = 4) {
+    const items = [];
+    for (const line of (text || '').split(/\r?\n+/)) {
+      const li = line.match(/^\s*(?:[-*•·]|\d+[.)])\s+(.+)/); // - / * / • / 1. / 1)
+      const hd = line.match(/^\s*#{1,6}\s+(.+)/); // markdown heading
+      const bold = line.match(/^\s*\*\*(.+?)\*\*\s*[:：-]?\s*(.*)$/); // **Lead:** rest
+      if (li) items.push(clean(li[1]));
+      else if (hd) items.push(clean(hd[1]));
+      else if (bold) items.push(clean(bold[1] + (bold[2] ? ': ' + bold[2] : '')));
+    }
+    let pts = items.filter(Boolean);
+    if (pts.length < 2) {
+      const s = clean(text);
+      pts = (s.match(/[^.!?]+[.!?]+/g) || (s ? [s] : [])).map((x) => x.trim());
+    }
+    return pts.map((p) => trunc(p, 85)).filter(Boolean).slice(0, maxPoints);
+  }
+
   function timeAgo(ts) {
     if (!ts) return '';
     const s = Math.floor((Date.now() - ts) / 1000);
@@ -170,12 +194,26 @@
     const node = state.nodes[nodeId];
     if (!node) return '';
     const kids = T().childrenOf(state, nodeId);
-    let s =
-      node.role === 'user'
-        ? `You asked: “${keyLine(node.text, 'user')}”`
-        : `${PLATFORM_NAMES[state.platform] || 'The reply'} answered: “${keyLine(node.text, 'assistant')}”`;
-    if (kids.length > 1) s += ` This is where it splits into ${kids.length} paths.`;
-    return s;
+    const splitNote = kids.length > 1 ? `\nSplits into ${kids.length} paths here.` : '';
+    const body = clean(node.text);
+
+    // Short message → a single plain line.
+    if (body.length <= 180) {
+      const s =
+        node.role === 'user'
+          ? `You asked: “${keyLine(node.text, 'user')}”`
+          : `${PLATFORM_NAMES[state.platform] || 'The reply'} answered: “${keyLine(node.text, 'assistant')}”`;
+      return s + splitNote.replace('\n', ' ');
+    }
+
+    // Dense message → a short bulleted list of key points, scaled to length.
+    const cap = body.length > 900 ? 5 : body.length > 550 ? 4 : 3;
+    const pts = keyPoints(node.text, cap);
+    const who = node.role === 'user' ? 'Your message' : PLATFORM_NAMES[state.platform] || 'The reply';
+    if (pts.length < 2) {
+      return `${who} — “${keyLine(node.text, node.role)}”` + splitNote.replace('\n', ' ');
+    }
+    return `${who} — key points:\n` + pts.map((p) => `• ${p}`).join('\n') + splitNote;
   }
 
   /**

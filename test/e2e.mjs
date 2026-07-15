@@ -324,6 +324,27 @@ async function main() {
         return !window.btCard('Lambrusco');
       }));
 
+    // ---- 4c. Dense boxes summarize into key-point bullets ------------------
+    console.log('\n[4c] A box with a lot of info summarizes into key-point bullets');
+    const dense = await page.evaluate(() => {
+      window.btCard('Frascati').querySelector('.cbtn.toggle').click(); // show the summary
+      const card = window.btCard('key points') || window.btCard('Frascati'); // re-query (re-rendered)
+      const body = card && card.querySelector('.body.ctx');
+      const text = body ? body.textContent : '';
+      if (card) card.querySelector('.cbtn.toggle').click(); // toggle back
+      return { isCtx: !!body, bullets: (text.match(/•/g) || []).length, text: text.slice(0, 140) };
+    });
+    check('a dense box summary is a bulleted key-points list',
+      dense.isCtx && dense.bullets >= 2, `bullets=${dense.bullets} · ${dense.text}`);
+    check('a short box summary stays a single line (no bullets)',
+      await page.evaluate(() => {
+        const card = window.btCard('carbonara properly');
+        card.querySelector('.cbtn.toggle').click();
+        const text = card.querySelector('.body').textContent;
+        card.querySelector('.cbtn.toggle').click();
+        return !text.includes('•');
+      }));
+
     // ---- 5. Click a node: centering, sibling folding, PAGE branch switch ----
     console.log('\n[5] Click a node → focus folds siblings to context stubs + page switches branch');
     // The page currently shows the vegetarian branch; click the wine leaf.

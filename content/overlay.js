@@ -154,8 +154,8 @@
     .here { font-size: 9px; background: #2f6f5a; color: #dff7ec; border-radius: 6px; padding: 1px 5px; white-space: nowrap; }
     .hiddenbadge { font-size: 9px; background: rgba(255,255,255,0.12); border-radius: 6px; padding: 1px 5px; white-space: nowrap; }
 
-    .body { color: #eef2ef; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; word-break: break-word; }
-    .body.ctx { color: #cfe3d8; font-style: italic; -webkit-line-clamp: 6; }
+    .body { color: #eef2ef; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; word-break: break-word; white-space: pre-wrap; }
+    .body.ctx { color: #cfe3d8; font-style: italic; -webkit-line-clamp: 8; }
     .body.full, .leafctx.full {
       display: block; -webkit-line-clamp: unset;
       max-height: 280px; overflow-y: auto; overscroll-behavior: contain;
@@ -163,7 +163,7 @@
     }
     .leafctx {
       margin-top: 6px; padding-top: 5px; border-top: 1px dashed rgba(255,255,255,0.18);
-      color: #b9d2c6; font-style: italic; font-size: 10.5px;
+      color: #b9d2c6; font-style: italic; font-size: 10.5px; white-space: pre-wrap;
       overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; word-break: break-word;
     }
     .leafctx b { font-style: normal; font-weight: 600; color: #9fc7b4; font-size: 9px; text-transform: uppercase; letter-spacing: 0.4px; display: block; }

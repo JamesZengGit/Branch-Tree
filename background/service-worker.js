@@ -67,11 +67,15 @@ chrome.storage.local
 const DEFAULT_ENDPOINT = 'https://api.openai.com/v1/chat/completions';
 const DEFAULT_MODEL = 'gpt-4o-mini';
 
+const MAX_TOKENS = { node: 220, branch: 110, stub: 70 };
+
 const SYSTEM_PROMPTS = {
   node:
     'You summarize one chat message for a non-technical reader. ' +
-    'Reply with ONE plain sentence of at most 18 words. ' +
-    'No jargon, no preamble, no quotes around your answer.',
+    'If the message is short, reply with ONE plain sentence (at most 18 words). ' +
+    'If it is long or covers several points, reply with 3–5 short bullet points, ' +
+    'each on its own line beginning with "• ", one key point per line. ' +
+    'No jargon, no preamble, no headings, nothing but the sentence or the bullets.',
   branch:
     'You describe one path of a branching chat so the reader can pick the thread back up. ' +
     'Reply with at most 2 short sentences, 35 words total: what the path is about and where it ' +
@@ -97,7 +101,7 @@ async function summarize(msg) {
     body: JSON.stringify({
       model: config.model || DEFAULT_MODEL,
       temperature: 0.3,
-      max_tokens: 90,
+      max_tokens: MAX_TOKENS[msg.kind] || 120,
       messages: [
         { role: 'system', content: SYSTEM_PROMPTS[msg.kind] || SYSTEM_PROMPTS.node },
         { role: 'user', content: String(msg.input).slice(0, 6000) },
