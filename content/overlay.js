@@ -380,20 +380,18 @@
 
     const row = el('div', { class: 'crow' });
 
-    // Per-node prompt↔context toggle — always the top-left control.
+    // Fold/unfold is the frequent action, so it gets its own top-left button
+    // rather than living behind the ⋯ menu.
     if (!isStub) {
-      const showing = view.nodeToggles.get(node.id) || 'prompt';
+      const isOpen = view.expanded.has(node.id);
       row.appendChild(
         el('button', {
-          class: 'cbtn toggle',
-          text: showing === 'prompt' ? '❝' : 'ℹ',
-          title:
-            showing === 'prompt'
-              ? 'Show a short summary of this step'
-              : 'Show the original text',
-          'aria-label': 'Switch between the text and a summary',
+          class: 'cbtn expand',
+          text: isOpen ? '▴' : '▾',
+          title: isOpen ? 'Fold this box up' : 'Unfold the whole message',
+          'aria-label': isOpen ? 'Fold this box' : 'Unfold this box',
           onclick: () => {
-            view.nodeToggles.set(node.id, showing === 'prompt' ? 'context' : 'prompt');
+            isOpen ? view.expanded.delete(node.id) : view.expanded.add(node.id);
             renderTree();
           },
         })
@@ -411,13 +409,13 @@
         row.appendChild(el('span', { class: 'hiddenbadge', text: `+${hiddenCount} tucked away` }));
     }
 
-    // One ⋯ menu per node holds fold, star and disable — instead of a row of
-    // separate icons on every card.
+    // The ⋯ menu holds the less-frequent actions: the summary/AI toggle,
+    // star and disable. (Fold has its own button — see above.)
     row.appendChild(
       el('button', {
         class: 'cbtn menu',
         text: '⋯',
-        title: 'More — fold, star, disable',
+        title: 'More — summary, star, disable',
         'aria-label': 'Node actions',
         onclick: (e) => {
           e.stopPropagation();
@@ -693,13 +691,21 @@
         },
       });
 
+    // The summary/AI toggle: swaps this box between the original text and its
+    // summary (which is AI-written, ✨, when 🤖 AI is on — otherwise on-device).
     if (!isStub) {
-      const isOpen = view.expanded.has(nodeId);
+      const showing = view.nodeToggles.get(nodeId) || 'prompt';
+      const aiOn = !!BT.llm?.enabled();
       menu.appendChild(
-        item(isOpen ? '▴  Fold this box up' : '▾  Unfold the whole message', () => {
-          isOpen ? view.expanded.delete(nodeId) : view.expanded.add(nodeId);
-          renderTree();
-        })
+        item(
+          showing === 'prompt'
+            ? `❝  Show ${aiOn ? 'AI ' : ''}summary${aiOn ? ' ✨' : ''}`
+            : '❝  Show the original text',
+          () => {
+            view.nodeToggles.set(nodeId, showing === 'prompt' ? 'context' : 'prompt');
+            renderTree();
+          }
+        )
       );
     }
     const pinned = view.pinned.has(nodeId);

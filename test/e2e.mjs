@@ -157,7 +157,7 @@ async function main() {
           .btqa('.card' + (mode ? `[data-mode="${mode}"]` : ''))
           .find((c) => c.textContent.includes(needle)) || null;
       // Open a card's ⋯ menu and click the item matching /action/i
-      // (action ∈ 'fold' | 'star' | 'disable' — each maps to one menu item).
+      // (action ∈ 'summary' | 'original' | 'star' | 'disable').
       window.btMenu = (needle, action) => {
         const card = window.btCard(needle);
         if (!card) return false;
@@ -167,6 +167,13 @@ async function main() {
         );
         if (!item) return false;
         item.click();
+        return true;
+      };
+      // Fold/unfold has its own button on the card (not in the ⋯ menu).
+      window.btFold = (needle) => {
+        const card = window.btCard(needle);
+        if (!card) return false;
+        card.querySelector('.cbtn.expand').click();
         return true;
       };
       // The single Focus/Unfold-all toggle.
@@ -308,40 +315,34 @@ async function main() {
     const toggleInfo = await page.evaluate(() => {
       const card = window.btCard('carbonara properly');
       const row = card.querySelector('.crow');
-      const toggle = card.querySelector('.cbtn.toggle');
+      const fold = card.querySelector('.cbtn.expand');
       const before = card.querySelector('.body').textContent;
       const beforeIsCtx = card.querySelector('.body').classList.contains('ctx');
-      toggle.click();
-      const after = window.btCard('carbonara properly'); // quote keeps it findable
+      window.btMenu('carbonara properly', 'summary'); // ⋯ → Show summary
+      const after = window.btCard('carbonara properly'); // the quote keeps it findable
       return {
-        toggleIsTopLeft: row.firstElementChild === toggle,
+        foldIsTopLeft: row.firstElementChild === fold,
         beforeIsCtx,
         afterIsCtx: after.querySelector('.body').classList.contains('ctx'),
         afterText: after.querySelector('.body').textContent,
         before,
       };
     });
-    check('toggle sits at the node’s top-left', toggleInfo.toggleIsTopLeft);
+    check('fold is its own button at the node’s top-left', toggleInfo.foldIsTopLeft);
     check('body starts as the raw prompt text', !toggleInfo.beforeIsCtx && toggleInfo.before.includes('carbonara properly'));
-    check('toggle switches the body to a plain-words summary',
+    check('⋯ → summary switches the body to a plain-words summary',
       toggleInfo.afterIsCtx && /You asked/.test(toggleInfo.afterText), toggleInfo.afterText);
-    await page.evaluate(() => window.btCard('carbonara properly').querySelector('.cbtn.toggle').click()); // back
-    check('toggle flips back to the raw text',
-      await page.evaluate(() => !window.btCard('carbonara properly').querySelector('.body').classList.contains('ctx')));
     check('heuristic summary stays short',
-      await page.evaluate(() => {
-        const card = window.btCard('carbonara properly');
-        card.querySelector('.cbtn.toggle').click();
-        const len = card.querySelector('.body').textContent.length;
-        card.querySelector('.cbtn.toggle').click(); // back again
-        return len <= 150;
-      }));
+      await page.evaluate(() => window.btCard('carbonara properly').querySelector('.body').textContent.length <= 150));
+    await page.evaluate(() => window.btMenu('carbonara properly', 'original')); // ⋯ → Show the original text
+    check('⋯ → original flips back to the raw text',
+      await page.evaluate(() => !window.btCard('carbonara properly').querySelector('.body').classList.contains('ctx')));
 
-    // ---- 4b. Foldable cards via the ⋯ menu: full state shows everything -----
-    console.log('\n[4b] Fold/unfold from the ⋯ menu shows the whole message');
+    // ---- 4b. Foldable cards via their own button ---------------------------
+    console.log('\n[4b] The fold button (not the menu) shows the whole message');
     const foldedShowsAll = await page.evaluate(
       () => window.btCard('Frascati').querySelector('.body').textContent.includes('Lambrusco'));
-    await page.evaluate(() => window.btMenu('Frascati', 'fold')); // unfold
+    await page.evaluate(() => window.btFold('Frascati')); // unfold via the card button
     const foldOpen = await page.evaluate(() => {
       const open = window.btCard('Lambrusco');
       return {
@@ -354,28 +355,27 @@ async function main() {
     check('unfolded card widens for reading', foldOpen.wider);
     check('folds back to the compact card',
       await page.evaluate(() => {
-        window.btMenu('Lambrusco', 'fold'); // fold up again
+        window.btFold('Lambrusco'); // fold up again
         return !window.btCard('Lambrusco');
       }));
 
     // ---- 4c. Dense boxes summarize into key-point bullets ------------------
     console.log('\n[4c] A box with a lot of info summarizes into key-point bullets');
     const dense = await page.evaluate(() => {
-      window.btCard('Frascati').querySelector('.cbtn.toggle').click(); // show the summary
+      window.btMenu('Frascati', 'summary'); // ⋯ → Show summary
       const card = window.btCard('key points') || window.btCard('Frascati'); // re-query (re-rendered)
       const body = card && card.querySelector('.body.ctx');
       const text = body ? body.textContent : '';
-      if (card) card.querySelector('.cbtn.toggle').click(); // toggle back
       return { isCtx: !!body, bullets: (text.match(/•/g) || []).length, text: text.slice(0, 140) };
     });
     check('a dense box summary is a bulleted key-points list',
       dense.isCtx && dense.bullets >= 2, `bullets=${dense.bullets} · ${dense.text}`);
+    await page.evaluate(() => window.btMenu('key points', 'original')); // back to raw
     check('a short box summary stays a single line (no bullets)',
       await page.evaluate(() => {
-        const card = window.btCard('carbonara properly');
-        card.querySelector('.cbtn.toggle').click();
-        const text = card.querySelector('.body').textContent;
-        card.querySelector('.cbtn.toggle').click();
+        window.btMenu('carbonara properly', 'summary');
+        const text = window.btCard('carbonara properly').querySelector('.body').textContent;
+        window.btMenu('carbonara properly', 'original');
         return !text.includes('•');
       }));
 
