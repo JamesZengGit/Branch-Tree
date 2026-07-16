@@ -214,6 +214,8 @@
     .map-title { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .map-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; }
     .dialog .subhead { font-size: 11px; font-weight: 600; margin: 12px 0 4px; color: #cfe3d8; }
+    .overview { white-space: pre-wrap; max-height: 50vh; overflow-y: auto; margin: 6px 0 12px; font-size: 12px; line-height: 1.5; }
+    .overview.ai-made::before { content: '✨ '; color: #ffd66b; }
   `;
 
   // ---------------------------------------------------------------------------
@@ -797,6 +799,50 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Overview: the topics discussed, what the user brought up, and what the
+  // model added on the current branch. Heuristic immediately; upgraded by the
+  // AI 'overview' summary when 🤖 is on.
+  // ---------------------------------------------------------------------------
+
+  function openOverview() {
+    closeDialog();
+    const state = currentState;
+    const leaf = (state?.activePath || []).filter((id) => state.nodes[id]).pop();
+    if (!leaf) {
+      showToast('Chat a little first — there’s nothing to summarize yet.');
+      return;
+    }
+    const scrim = el('div', { class: 'dialog-scrim' });
+    const body = el('div', { class: 'overview', 'data-testid': 'bt-overview' });
+    const textNode = document.createTextNode(H().overviewText(state, leaf));
+    body.appendChild(textNode);
+    // Upgrade with the AI 'overview' when enabled.
+    if (BT.llm?.enabled()) {
+      const apply = (t) => {
+        textNode.textContent = t;
+        body.classList.add('ai-made');
+      };
+      const cached = BT.llm.paragraph('overview', state, leaf, (t) => {
+        if (body.isConnected) apply(t);
+      });
+      if (cached) apply(cached);
+      else body.appendChild(el('div', { class: 'fine', text: '✨ asking OpenAI for a sharper overview…' }));
+    }
+    scrim.appendChild(
+      el('div', { class: 'dialog' }, [
+        el('h3', { text: 'This branch — overview' }),
+        body,
+        el('div', { class: 'row' }, [
+          el('button', { class: 'hbtn', text: 'Close', onclick: () => closeDialog() }),
+        ]),
+      ])
+    );
+    scrim.addEventListener('click', (e) => e.target === scrim && closeDialog());
+    ui.panel.appendChild(scrim);
+    ui.panel.classList.add('awake');
+  }
+
+  // ---------------------------------------------------------------------------
   // The 🤖 AI on/off toggle (manual open/close). Needs a key: without one, it
   // sends the user to Settings to paste it; with one, it flips on/off and the
   // orchestrator reports back whether it actually worked.
@@ -1052,6 +1098,13 @@
         renderTree();
       },
     });
+    const overviewBtn = el('button', {
+      class: 'hbtn',
+      text: '📋',
+      title: 'Overview: the topics, what you brought up, and what the model added on this branch',
+      'aria-label': 'Branch overview',
+      onclick: () => openOverview(),
+    });
     const refreshBtn = el('button', {
       class: 'hbtn',
       text: '🔄',
@@ -1092,6 +1145,7 @@
       ui.focusBtn,
       ui.showAllBtn,
       ui.stashBtn,
+      overviewBtn,
       ui.aiBtn,
       refreshBtn,
       deleteBtn,

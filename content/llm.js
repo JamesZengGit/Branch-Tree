@@ -57,51 +57,76 @@
   // Input builders — the raw material each summary kind sends to the model
   // -------------------------------------------------------------------------
 
+  // ---------------------------------------------------------------------------
+  // Prompt harness
+  //
+  // Every summary needs to know a node's position in the tree, not just its
+  // own text. The harness assembles a labeled context bundle from three
+  // directions and hands it to the model with consistent section names:
+  //   ABOVE     — the ancestors (how we got here / previous context)
+  //   THIS      — the node (or folded subtree) being summarized
+  //   BELOW     — the descendants (where this line goes next)
+  //   PARALLEL  — the sibling branches (the other options tried at this fork),
+  //               each with a gist of its OWN subtree, so "what's different"
+  //               is grounded, not guessed from an opening line.
+  // ---------------------------------------------------------------------------
+
   const clip = (t, n) => H().trunc(t || '', n);
+  const line = (n, len) => (n.role === 'user' ? 'User: ' : 'Assistant: ') + clip(n.text, len);
+
+  /** Short "(covers: a, b, c)" gist of a node's own subtree. */
+  function subtreeGist(state, id) {
+    const texts = [state.nodes[id]?.text, ...T().descendantIds(state, id).map((d) => state.nodes[d].text)];
+    const kw = H().keywords(texts, 3);
+    return kw.length ? ` (covers: ${kw.join(', ')})` : '';
+  }
+
+  function aboveBlock(state, nodeId, maxTurns, clipLen) {
+    const anc = T().pathToNode(state, nodeId).slice(0, -1).slice(-maxTurns);
+    if (!anc.length) return '';
+    return 'ABOVE (how we got here):\n' + anc.map((n) => line(n, clipLen)).join('\n');
+  }
+
+  function belowBlock(state, nodeId, clipLen, cap) {
+    const ids = T().descendantIds(state, nodeId).slice(0, cap);
+    if (!ids.length) return '';
+    return 'BELOW (what follows on this path):\n' + ids.map((i) => line(state.nodes[i], clipLen)).join('\n');
+  }
+
+  function parallelBlock(state, forkNodeId) {
+    const sibs = H().siblingsOf(state, forkNodeId);
+    if (!sibs.length) return '';
+    const lines = sibs.map((s, i) => `- Option ${i + 1}: “${clip(s.text, 90)}”${subtreeGist(state, s.id)}`);
+    return 'PARALLEL PATHS (other options tried at this point):\n' + lines.join('\n');
+  }
 
   function buildInput(kind, state, nodeId) {
     const node = state.nodes[nodeId];
     if (!node) return '';
+    const blocks = [];
+
     if (kind === 'node') {
-      return (
-        (node.role === 'user' ? 'Message written by the user:\n' : 'Assistant reply:\n') +
-        clip(node.text, 1200)
-      );
-    }
-    if (kind === 'branch') {
+      blocks.push(aboveBlock(state, nodeId, 6, 200));
+      blocks.push('THIS MESSAGE (summarize this one):\n' + line(node, 1200));
+      blocks.push(belowBlock(state, nodeId, 120, 4));
+      blocks.push(parallelBlock(state, nodeId)); // this node's own siblings
+    } else if (kind === 'branch') {
       const path = T().pathToNode(state, nodeId).slice(-8);
+      blocks.push('THIS PATH (root to where it ends):\n' + path.map((n) => line(n, 300)).join('\n'));
       const fork = H().forkAbove(state, nodeId);
-      const lines = path.map(
-        (n) => (n.role === 'user' ? 'User: ' : 'Assistant: ') + clip(n.text, 300)
-      );
-      if (fork) {
-        lines.unshift(
-          `(This path split off at step ${fork.step}, option ${fork.option} of ${fork.of}.)`
-        );
-        const sibs = H().siblingsOf(state, fork.node.id);
-        if (sibs.length) {
-          lines.push(
-            `(Sibling paths at that fork start with: ${sibs
-              .map((s) => `“${clip(s.text, 70)}”`)
-              .join(' / ')} — focus on what makes THIS path different.)`
-          );
-        }
-      }
-      return lines.join('\n');
+      if (fork) blocks.push(parallelBlock(state, fork.node.id));
+    } else if (kind === 'stub') {
+      blocks.push(aboveBlock(state, nodeId, 4, 150));
+      const ids = [nodeId, ...T().descendantIds(state, nodeId)].slice(0, 10);
+      blocks.push('THIS FOLDED PATH:\n' + ids.map((i) => line(state.nodes[i], 200)).join('\n'));
+      blocks.push(parallelBlock(state, nodeId));
+    } else if (kind === 'overview') {
+      const path = T().pathToNode(state, nodeId).slice(-14);
+      blocks.push('CONVERSATION BRANCH (root to where it ends):\n' + path.map((n) => line(n, 400)).join('\n'));
+      const fork = H().forkAbove(state, nodeId);
+      if (fork) blocks.push(parallelBlock(state, fork.node.id));
     }
-    // 'stub' — describe the folded subtree, contrasted with its siblings
-    const ids = [nodeId, ...T().descendantIds(state, nodeId)].slice(0, 10);
-    const lines = ids.map((id) => {
-      const n = state.nodes[id];
-      return (n.role === 'user' ? 'User: ' : 'Assistant: ') + clip(n.text, 200);
-    });
-    const sibs = H().siblingsOf(state, nodeId);
-    if (sibs.length) {
-      lines.push(
-        `(Sibling paths start with: ${sibs.map((s) => `“${clip(s.text, 60)}”`).join(' / ')}.)`
-      );
-    }
-    return lines.join('\n');
+    return blocks.filter(Boolean).join('\n\n');
   }
 
   // -------------------------------------------------------------------------

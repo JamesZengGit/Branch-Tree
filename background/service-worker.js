@@ -67,24 +67,33 @@ chrome.storage.local
 const DEFAULT_ENDPOINT = 'https://api.openai.com/v1/chat/completions';
 const DEFAULT_MODEL = 'gpt-4o-mini';
 
-const MAX_TOKENS = { node: 220, branch: 110, stub: 70 };
+const MAX_TOKENS = { node: 220, branch: 110, stub: 70, overview: 420 };
 
+// The input is a labeled bundle (ABOVE = ancestors, THIS = what to summarize,
+// BELOW = descendants, PARALLEL = other options tried at the fork). Use those
+// sections for context; summarize only what each prompt names.
 const SYSTEM_PROMPTS = {
   node:
-    'You summarize one chat message for a non-technical reader. ' +
-    'If the message is short, reply with ONE plain sentence (at most 18 words). ' +
-    'If it is long or covers several points, reply with 3–5 short bullet points, ' +
-    'each on its own line beginning with "• ", one key point per line. ' +
-    'No jargon, no preamble, no headings, nothing but the sentence or the bullets.',
+    'Summarize THIS MESSAGE for a non-technical reader. Use ABOVE only for context, ' +
+    'and if PARALLEL paths are shown, make clear how THIS one differs. ' +
+    'If the message is short, reply with ONE plain sentence (≤18 words); ' +
+    'if it is long or covers several points, reply with 3–5 bullets, each on its own ' +
+    'line beginning with "• ". No jargon, no preamble — only the sentence or the bullets.',
   branch:
-    'You describe one path of a branching chat so the reader can pick the thread back up. ' +
-    'Reply with at most 2 short sentences, 35 words total: what the path is about and where it ' +
-    'left off. If other sibling paths are listed, lead with what makes THIS path different from ' +
-    'them. No jargon, no preamble.',
+    'Describe THIS PATH so the reader can pick the thread back up. At most 2 short ' +
+    'sentences (35 words): what it is about and where it left off. If PARALLEL paths are ' +
+    'listed, lead with what makes THIS path different from them. No jargon, no preamble.',
   stub:
-    'You describe a folded-away side path of a branching chat. ' +
-    'Reply with ONE plain sentence of at most 16 words. If sibling paths are listed, say what ' +
-    'makes this one different. No jargon, no preamble.',
+    'Describe THIS FOLDED PATH in ONE plain sentence (≤16 words). If PARALLEL paths are ' +
+    'listed, say what makes this one different. No jargon, no preamble.',
+  overview:
+    'Analyze THIS conversation branch for a non-technical reader. Reply with exactly three ' +
+    'sections, each a heading line followed by short "• " bullets:\n' +
+    'Topics discussed:\nYou provided:\nThe model added:\n' +
+    'Under "Topics discussed" list the distinct subjects, in order. Under "You provided" list ' +
+    'new facts, constraints or preferences the USER gave (not their questions). Under ' +
+    '"The model added" list new information the ASSISTANT generated. Keep bullets short; ' +
+    'skip a bullet if there is nothing new. No preamble, nothing but the three sections.',
 };
 
 async function summarize(msg) {

@@ -244,6 +244,19 @@ async function main() {
     check('4 nodes, linear', Object.keys(conv.nodes).length === 4, `got ${Object.keys(conv.nodes).length}`);
     check('thought process stripped from capture', !JSON.stringify(conv.nodes).includes('SECRET REASONING'));
 
+    // ---- 2b. Overview: topics + new info for the current (linear) branch ----
+    console.log('\n[2b] Overview recognizes topics and new info on the current branch');
+    await page.evaluate(() => window.btqa('.hbtn').find((b) => /📋/.test(b.textContent)).click());
+    await waitForShadow(() => !!window.btq('[data-testid="bt-overview"]'), 'overview panel opens');
+    const ov = await page.evaluate(() => window.btq('[data-testid="bt-overview"]').textContent);
+    check('overview has the three sections',
+      /Topics discussed/i.test(ov) && /You provided/i.test(ov) && /model added/i.test(ov), ov.slice(0, 120));
+    check('overview recognizes the two different topics (carbonara & wine)',
+      /carbonara/i.test(ov) && /wine/i.test(ov), ov.slice(0, 160));
+    check('overview captures what the model generated',
+      /guanciale|pecorino|frascati|verdicchio/i.test(ov));
+    await page.evaluate(() => window.btqa('.dialog .hbtn').find((b) => b.textContent === 'Close').click());
+
     // ---- 3. Edit creates a sibling branch (edit box open, dev0 parity) ------
     console.log('\n[3] Edit message (edit box open 3s, then branch)');
     await page.evaluate(() =>
@@ -621,6 +634,13 @@ async function main() {
       JSON.stringify(sampleBody.messages).includes('carbonara'));
     check('requests use the chat-completions shape',
       typeof sampleBody.model === 'string' && Array.isArray(sampleBody.messages));
+    // The harness feeds tree position, not just the node: the branched tree
+    // has siblings, so at least one request must carry PARALLEL context.
+    check('prompt harness includes parallel-branch context',
+      llmStats.requests.some((r) => /PARALLEL PATHS/.test(r.body)),
+      'no PARALLEL block seen');
+    check('prompt harness labels ancestor context (ABOVE) or the path',
+      llmStats.requests.some((r) => /ABOVE|THIS PATH|CONVERSATION BRANCH/.test(r.body)));
 
     // Re-render must hit the persisted cache, not re-bill the user.
     conv = await waitForConv((c) => Object.keys(c.llmCache || {}).length >= 1, 'summary cache persisted');

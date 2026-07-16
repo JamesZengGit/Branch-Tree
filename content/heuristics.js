@@ -286,10 +286,78 @@
     return parts.join(' ');
   }
 
+  function uniqCap(arr, cap) {
+    const out = [];
+    const seen = new Set();
+    for (const x of arr) {
+      const k = (x || '').toLowerCase().trim();
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      out.push(x);
+      if (out.length >= cap) break;
+    }
+    return out;
+  }
+
+  const statementsOf = (text) =>
+    (clean(text).match(/[^.!?]+[.!?]+/g) || [])
+      .map((s) => s.trim())
+      .filter((s) => !s.includes('?') && s.length > 20);
+
+  /**
+   * Read one branch (root → leaf) and pull out, walking top to bottom and
+   * tracking which keywords are NEW at each turn:
+   *  - topics:     the distinct subjects, in the order they came up
+   *  - provided:   new facts/constraints the user brought up
+   *  - modelAdded: new information the assistant generated
+   * "New" = introduces a keyword not seen earlier on the path, so topic shifts
+   * and genuinely new information surface instead of repeats.
+   */
+  function branchOverview(state, leafId) {
+    const path = T().pathToNode(state, leafId);
+    const seen = new Set();
+    const topics = [];
+    const provided = [];
+    const modelAdded = [];
+    for (const n of path) {
+      const kws = keywords([n.text], 5);
+      const fresh = kws.filter((w) => !seen.has(w));
+      kws.forEach((w) => seen.add(w));
+      if (n.role === 'user') {
+        if (fresh.length) topics.push(fresh.slice(0, 2).join(', '));
+        const info = statementsOf(n.text);
+        if (info.length) info.forEach((s) => provided.push(trunc(s, 80)));
+        else if (fresh.length) provided.push(trunc(keyLine(n.text, 'user'), 80));
+      } else {
+        for (const p of keyPoints(n.text, 2)) if (p) modelAdded.push(p);
+      }
+    }
+    return {
+      topics: uniqCap(topics, 6),
+      provided: uniqCap(provided, 5),
+      modelAdded: uniqCap(modelAdded, 6),
+    };
+  }
+
+  /** The Overview panel body: three sections as a bulleted, pre-wrap string. */
+  function overviewText(state, leafId) {
+    const o = branchOverview(state, leafId);
+    const section = (head, items, empty) =>
+      [head, ...(items.length ? items.map((x) => '• ' + x) : ['• ' + empty])].join('\n');
+    return [
+      section('Topics discussed:', o.topics, 'one topic so far'),
+      section('You provided:', o.provided, 'mostly questions — no new facts given yet'),
+      section('The model added:', o.modelAdded, 'nothing yet'),
+    ].join('\n\n');
+  }
+
   BT.heuristics = {
     PLATFORM_NAMES,
     keywords,
     distinctiveKeywords,
+    keyPoints,
+    branchOverview,
+    overviewText,
     firstSentence,
     keyLine,
     trunc,
