@@ -156,6 +156,28 @@ async function main() {
         window
           .btqa('.card' + (mode ? `[data-mode="${mode}"]` : ''))
           .find((c) => c.textContent.includes(needle)) || null;
+      // Open a card's ⋯ menu and click the item matching /action/i
+      // (action ∈ 'fold' | 'star' | 'disable' — each maps to one menu item).
+      window.btMenu = (needle, action) => {
+        const card = window.btCard(needle);
+        if (!card) return false;
+        card.querySelector('.cbtn.menu').click();
+        const item = [...window.btRoot().querySelectorAll('.menu-item')].find((b) =>
+          new RegExp(action, 'i').test(b.textContent)
+        );
+        if (!item) return false;
+        item.click();
+        return true;
+      };
+      // The single Focus/Unfold-all toggle.
+      window.btUnfoldAll = () => {
+        const b = window.btqa('.hbtn').find((x) => /Unfold all/.test(x.textContent));
+        if (b) b.click();
+      };
+      window.btFocus = () => {
+        const b = window.btqa('.hbtn').find((x) => /🎯 Focus/.test(x.textContent));
+        if (b) b.click();
+      };
     });
     const waitForShadow = async (fnBody, label, timeoutMs = 20000) => {
       try {
@@ -315,25 +337,24 @@ async function main() {
         return len <= 150;
       }));
 
-    // ---- 4b. Foldable cards: the full state shows the entire message --------
-    console.log('\n[4b] Fold/unfold: unfolded card shows the whole message');
+    // ---- 4b. Foldable cards via the ⋯ menu: full state shows everything -----
+    console.log('\n[4b] Fold/unfold from the ⋯ menu shows the whole message');
+    const foldedShowsAll = await page.evaluate(
+      () => window.btCard('Frascati').querySelector('.body').textContent.includes('Lambrusco'));
+    await page.evaluate(() => window.btMenu('Frascati', 'fold')); // unfold
     const foldOpen = await page.evaluate(() => {
-      const card = window.btCard('Frascati');
-      const foldedShowsAll = card.querySelector('.body').textContent.includes('Lambrusco');
-      card.querySelector('.cbtn.expand').click();
       const open = window.btCard('Lambrusco');
       return {
-        foldedShowsAll,
         openHasFullBody: !!open?.querySelector('.body.full'),
         wider: open ? open.getBoundingClientRect().width > 200 : false,
       };
     });
-    check('folded card clips a long reply', !foldOpen.foldedShowsAll);
+    check('folded card clips a long reply', !foldedShowsAll);
     check('unfolded card shows the entire reply text', foldOpen.openHasFullBody);
     check('unfolded card widens for reading', foldOpen.wider);
     check('folds back to the compact card',
       await page.evaluate(() => {
-        window.btCard('Lambrusco').querySelector('.cbtn.expand').click();
+        window.btMenu('Lambrusco', 'fold'); // fold up again
         return !window.btCard('Lambrusco');
       }));
 
@@ -362,6 +383,17 @@ async function main() {
     console.log('\n[5] Click a node → focus folds siblings to context stubs + page switches branch');
     // The page currently shows the vegetarian branch; click the wine leaf.
     await page.evaluate(() => window.btCard('Frascati').click());
+    // The flash is applied when navigation completes and clears itself after a
+    // few seconds — poll for it now rather than after the slower checks below,
+    // which could otherwise outlast it.
+    let flashed = false;
+    const flashSeen = page
+      .waitForFunction(() => !!document.querySelector('.branchtree-highlight'), {
+        timeout: 20000,
+        polling: 150,
+      })
+      .then(() => (flashed = true))
+      .catch(() => {});
     await waitForShadow(
       () => window.btqa('.card[data-mode="stub"]').length >= 1,
       'sibling folds into a stub'
@@ -403,13 +435,13 @@ async function main() {
       return {
         thread: window.sim.snapshotThread().map((m) => m.text.slice(0, 120)),
         counter: document.querySelector('.branch-nav .counter')?.textContent,
-        highlighted: !!document.querySelector('.branchtree-highlight'),
       };
     });
     check('page switched to the clicked branch (wine answer visible)',
       pageInfo.thread.some((t) => t.includes('A crisp white wine')), JSON.stringify(pageInfo.thread));
     check('site arrows now read 1/2', pageInfo.counter === '1/2', pageInfo.counter);
-    check('target message scrolled to and flashed', pageInfo.highlighted);
+    await flashSeen;
+    check('target message scrolled to and flashed', flashed);
     conv = await waitForConv(
       (c) => c.activePath.length === 4 &&
         c.nodes[c.activePath[3]]?.text.includes('Frascati'),
@@ -421,7 +453,7 @@ async function main() {
 
     // ---- 6. Focus mode: auto-enable on too many leaves + pinned leaves ------
     console.log('\n[6] Focus mode auto-enables when one level gets crowded');
-    await page.evaluate(() => window.btq('.hbtn.on') && window.btqa('.hbtn').find((b) => b.textContent === 'Show all')?.click());
+    await page.evaluate(() => window.btUnfoldAll()); // clear any focus from the click above
     await page.evaluate(() =>
       window.sim.edit(1, 'Is carbonara safe to eat with raw eggs?',
         'The eggs are gently cooked by the pasta heat; using pasteurized eggs removes any worry.', { openMs: 600 }));
@@ -456,26 +488,28 @@ async function main() {
         [...window.btqa('.card[data-mode="stub"] .body.ctx')].some((c) =>
           /path about|another path/i.test(c.textContent))));
 
-    console.log('\n[6b] Pinned (focus-labeled) leaves stay visible');
-    await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === 'Show all').click());
+    console.log('\n[6b] Starred nodes (via ⋯) stay visible in Focus');
+    await page.evaluate(() => window.btUnfoldAll());
     await waitForShadow(() => window.btqa('.card[data-mode="full"]').length >= 12, 'all 12 expand again');
-    await page.evaluate(() => window.btCard('Frascati').querySelector('.cbtn.pin').click());
-    await page.evaluate(() => window.btqa('.hbtn').find((b) => /Focus/.test(b.textContent)).click());
+    await page.evaluate(() => window.btMenu('Frascati', 'star')); // ⋯ → Star
+    check('starred card shows a ★ badge',
+      await page.evaluate(() => !!window.btCard('Frascati')?.querySelector('.star-badge')));
+    await page.evaluate(() => window.btFocus()); // ⋯-less: the header toggle → Focus
     await waitForShadow(() => window.btqa('.card[data-mode="stub"]').length >= 1, 'focus re-folds');
     const pinInfo = await page.evaluate(() => ({
       pinnedVisible: !!window.btCard('Frascati', 'full'),
       currentVisible: !!window.btCard('550 calories', 'full'),
       mushroomsFolded: !window.btCard('smoked mushrooms', 'full'),
     }));
-    check('pinned leaf stays fully visible in focus mode', pinInfo.pinnedVisible);
+    check('starred leaf stays fully visible in focus mode', pinInfo.pinnedVisible);
     check('current leaf stays fully visible in focus mode', pinInfo.currentVisible);
-    check('unlabeled sibling leaves fold away', pinInfo.mushroomsFolded);
+    check('unstarred sibling leaves fold away', pinInfo.mushroomsFolded);
 
     // ---- 7. Cancel → confirm → Stashed section ------------------------------
     console.log('\n[7] Cancelled/Stashed flow (with confirmation)');
-    await page.evaluate(() => window.btqa('.hbtn').find((b) => b.textContent === 'Show all').click());
+    await page.evaluate(() => window.btUnfoldAll());
     await waitForShadow(() => window.btqa('.card[data-mode="full"]').length >= 12, 'expanded again');
-    await page.evaluate(() => window.btCard('raw eggs').querySelector('.cbtn.cancel').click());
+    await page.evaluate(() => window.btMenu('raw eggs', 'disable')); // ⋯ → Disable
     const dialogInfo = await page.evaluate(() => ({
       open: !!window.btq('.dialog'),
       mentionsStashed: /Stashed/.test(window.btq('.dialog')?.textContent || ''),
@@ -489,7 +523,7 @@ async function main() {
       await page.evaluate(() => !window.btq('.dialog')) &&
         Object.keys((await getConv()).stashed || {}).length === 0);
 
-    await page.evaluate(() => window.btCard('raw eggs').querySelector('.cbtn.cancel').click());
+    await page.evaluate(() => window.btMenu('raw eggs', 'disable'));
     await page.evaluate(() => window.btqa('.dialog .hbtn').find((b) => b.textContent === 'Cancel branch').click());
     conv = await waitForConv((c) => Object.keys(c.stashed || {}).length === 1, 'stash flag persisted');
     check('branch is flagged stashed in storage (persisted)', Object.keys(conv.stashed).length === 1);
@@ -510,7 +544,7 @@ async function main() {
     // ---- 8. Typing into a stashed branch: warn, restore, auto-restore -------
     console.log('\n[8] Writing in a cancelled branch → non-blocking warning');
     // The calories branch is the one currently on the page — cancel it.
-    await page.evaluate(() => window.btCard('550 calories').querySelector('.cbtn.cancel').click());
+    await page.evaluate(() => window.btMenu('550 calories', 'disable'));
     await page.evaluate(() => window.btqa('.dialog .hbtn').find((b) => b.textContent === 'Cancel branch').click());
     conv = await waitForConv((c) => Object.keys(c.stashed || {}).length === 2, 'second stash persisted');
 
@@ -529,7 +563,7 @@ async function main() {
     check('“Bring it back now” restores the branch', !!(await page.evaluate(() => window.btCard('550 calories'))));
 
     console.log('\n[8b] Sending into a cancelled branch auto-restores it');
-    await page.evaluate(() => window.btCard('550 calories').querySelector('.cbtn.cancel').click());
+    await page.evaluate(() => window.btMenu('550 calories', 'disable'));
     await page.evaluate(() => window.btqa('.dialog .hbtn').find((b) => b.textContent === 'Cancel branch').click());
     await waitForConv((c) => Object.keys(c.stashed || {}).length === 2, 'stashed again');
     await page.evaluate(() =>

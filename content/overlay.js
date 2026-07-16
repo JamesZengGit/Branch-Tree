@@ -152,6 +152,21 @@
     .cbtn.pinned { background: #6b5d1f; }
     .role { font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.4px; color: #9fb3a8; margin-right: auto; }
     .here { font-size: 9px; background: #2f6f5a; color: #dff7ec; border-radius: 6px; padding: 1px 5px; white-space: nowrap; }
+    .star-badge { font-size: 10px; color: #ffd66b; }
+    .cbtn.menu { font-size: 13px; font-weight: 700; }
+
+    .node-menu {
+      position: fixed; z-index: 2147483600; width: 184px;
+      background: #232825; border: 1px solid rgba(255,255,255,0.22);
+      border-radius: 10px; padding: 4px; box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .node-menu.hidden { display: none; }
+    .menu-item {
+      text-align: left; background: transparent; border: none; color: #eef2ef;
+      font-size: 11.5px; padding: 7px 8px; border-radius: 7px; cursor: pointer; white-space: nowrap;
+    }
+    .menu-item:hover { background: rgba(255,255,255,0.12); }
     .hiddenbadge { font-size: 9px; background: rgba(255,255,255,0.12); border-radius: 6px; padding: 1px 5px; white-space: nowrap; }
 
     .body { color: #eef2ef; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; word-break: break-word; white-space: pre-wrap; }
@@ -271,12 +286,15 @@
     } else if (view.focusMode) {
       const tail = (state.activePath || []).filter((id) => state.nodes[id]).pop() || null;
       const leaves = visibleLeaves(state, stashHidden);
-      const keepLeafIds = leaves
-        .map((l) => l.id)
-        .filter((id) => id === tail || view.pinned.has(id));
-      if (tail) keepLeafIds.push(tail); // tail may be an inner node mid-branch
-      if (keepLeafIds.length === 0 && leaves.length > 0) keepLeafIds.push(leaves[0].id);
-      for (const id of keepLeafIds) {
+      // Keep the current path plus the path to any starred node (a star now
+      // works on any node, not only leaves).
+      const keepIds = [];
+      if (tail) keepIds.push(tail);
+      for (const id of view.pinned) {
+        if (state.nodes[id] && !stashHidden.has(id)) keepIds.push(id);
+      }
+      if (keepIds.length === 0 && leaves.length > 0) keepIds.push(leaves[0].id);
+      for (const id of keepIds) {
         for (const n of T().pathToNode(state, id)) full.add(n.id);
       }
     } else {
@@ -385,24 +403,7 @@
     row.appendChild(el('span', { class: 'role', text: roleLabel(state, node) }));
 
     if (node.id === tailId) row.appendChild(el('span', { class: 'here', text: '● here' }));
-
-    // Fold/unfold: the compact card is the folded state; unfolded shows the
-    // entire prompt/response (scrolling inside the card past ~280px).
-    if (!isStub) {
-      const isOpen = view.expanded.has(node.id);
-      row.appendChild(
-        el('button', {
-          class: 'cbtn expand',
-          text: isOpen ? '▴' : '▾',
-          title: isOpen ? 'Fold it back up' : 'Show the whole message',
-          'aria-label': isOpen ? 'Fold this card' : 'Unfold this card',
-          onclick: () => {
-            isOpen ? view.expanded.delete(node.id) : view.expanded.add(node.id);
-            renderTree();
-          },
-        })
-      );
-    }
+    if (view.pinned.has(node.id)) row.appendChild(el('span', { class: 'star-badge', text: '★' }));
 
     if (isStub) {
       const hiddenCount = T().descendantIds(state, node.id).length;
@@ -410,28 +411,18 @@
         row.appendChild(el('span', { class: 'hiddenbadge', text: `+${hiddenCount} tucked away` }));
     }
 
-    if (!isStub && isVisualLeaf) {
-      const pinned = view.pinned.has(node.id);
-      row.appendChild(
-        el('button', {
-          class: 'cbtn pin' + (pinned ? ' pinned' : ''),
-          text: pinned ? '★' : '☆',
-          title: pinned ? 'Stop keeping this one in view' : 'Keep this one in view during Focus',
-          onclick: () => {
-            pinned ? view.pinned.delete(node.id) : view.pinned.add(node.id);
-            renderTree();
-          },
-        })
-      );
-    }
-
+    // One ⋯ menu per node holds fold, star and disable — instead of a row of
+    // separate icons on every card.
     row.appendChild(
       el('button', {
-        class: 'cbtn cancel',
-        text: '✕',
-        title: 'Cancel this branch (it moves to Stashed)',
-        'aria-label': 'Cancel this branch',
-        onclick: () => confirmCancel(node.id),
+        class: 'cbtn menu',
+        text: '⋯',
+        title: 'More — fold, star, disable',
+        'aria-label': 'Node actions',
+        onclick: (e) => {
+          e.stopPropagation();
+          openNodeMenu(node.id, e.currentTarget, isStub);
+        },
       })
     );
     card.appendChild(row);
@@ -627,9 +618,12 @@
   }
 
   function updateHeader(state) {
-    const anyFold = view.focusMode || !!view.focusNodeId;
-    ui.focusBtn.classList.toggle('on', view.focusMode || !!view.focusNodeId);
-    ui.showAllBtn.classList.toggle('hidden', !anyFold);
+    const folding = view.focusMode || !!view.focusNodeId;
+    ui.focusToggle.classList.toggle('on', folding);
+    ui.focusToggle.textContent = folding ? '🌳 Unfold all' : '🎯 Focus';
+    ui.focusToggle.title = folding
+      ? 'Unfold everything (currently focused on where you are)'
+      : 'Show only where you are (and anything you starred)';
     const n = T().stashedRootIds(state).length;
     ui.stashBtn.textContent = `Stashed (${n})`;
     ui.stashBtn.classList.toggle('hidden', n === 0);
@@ -673,6 +667,67 @@
       });
       box.appendChild(el('div', { class: 'stash-item' }, [info, restore]));
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Per-node ⋯ menu: fold, star, disable
+  // ---------------------------------------------------------------------------
+
+  function closeNodeMenu() {
+    ui.nodeMenu?.classList.add('hidden');
+  }
+
+  function openNodeMenu(nodeId, anchor, isStub) {
+    const state = currentState;
+    if (!state?.nodes[nodeId]) return;
+    const menu = ui.nodeMenu;
+    menu.replaceChildren();
+
+    const item = (text, onClick) =>
+      el('button', {
+        class: 'menu-item',
+        text,
+        onclick: () => {
+          closeNodeMenu();
+          onClick();
+        },
+      });
+
+    if (!isStub) {
+      const isOpen = view.expanded.has(nodeId);
+      menu.appendChild(
+        item(isOpen ? '▴  Fold this box up' : '▾  Unfold the whole message', () => {
+          isOpen ? view.expanded.delete(nodeId) : view.expanded.add(nodeId);
+          renderTree();
+        })
+      );
+    }
+    const pinned = view.pinned.has(nodeId);
+    menu.appendChild(
+      item(pinned ? '★  Unstar (stop keeping in view)' : '☆  Star (keep in view during Focus)', () => {
+        pinned ? view.pinned.delete(nodeId) : view.pinned.add(nodeId);
+        renderTree();
+      })
+    );
+    menu.appendChild(item('✕  Disable (move to Stashed)', () => confirmCancel(nodeId)));
+
+    const r = anchor.getBoundingClientRect();
+    menu.style.left = Math.max(6, Math.min(r.left - 150, window.innerWidth - 190)) + 'px';
+    menu.style.top = r.bottom + 4 + 'px';
+    menu.classList.remove('hidden');
+
+    // Close on the next click anywhere outside the menu.
+    setTimeout(() => {
+      const onDoc = (ev) => {
+        if (!menu.contains(ev.composedPath ? ev.composedPath()[0] : ev.target)) {
+          closeNodeMenu();
+          root.removeEventListener('click', onDoc, true);
+          window.removeEventListener('click', onDoc, true);
+        }
+      };
+      root.addEventListener('click', onDoc, true);
+      window.addEventListener('click', onDoc, true);
+    }, 0);
   }
 
   // ---------------------------------------------------------------------------
@@ -1066,26 +1121,20 @@
       onclick: () => setCollapsed(false),
     });
 
-    ui.focusBtn = el('button', {
+    // One switch that flips between Focus and Unfold-all (its label shows the
+    // action it will do next).
+    ui.focusToggle = el('button', {
       class: 'hbtn',
-      text: '🎯 Focus',
-      title: 'Show only where you are (and anything you starred)',
       onclick: () => {
-        const on = view.focusMode || !!view.focusNodeId;
-        view.focusMode = !on;
-        view.focusNodeId = null;
-        if (on) view.autoFocusArmed = false; // user said "off" — don't re-fold right away
-        renderTree();
-      },
-    });
-    ui.showAllBtn = el('button', {
-      class: 'hbtn hidden',
-      text: 'Show all',
-      title: 'Unfold everything',
-      onclick: () => {
-        view.focusMode = false;
-        view.focusNodeId = null;
-        view.autoFocusArmed = false;
+        const folding = view.focusMode || !!view.focusNodeId;
+        if (folding) {
+          view.focusMode = false;
+          view.focusNodeId = null;
+          view.autoFocusArmed = false; // user chose to unfold — don't re-fold right away
+        } else {
+          view.focusMode = true;
+          view.focusNodeId = null;
+        }
         renderTree();
       },
     });
@@ -1142,8 +1191,7 @@
 
     const header = el('div', { class: 'header' }, [
       el('span', { class: 'title', text: '🌳 Map' }),
-      ui.focusBtn,
-      ui.showAllBtn,
+      ui.focusToggle,
       ui.stashBtn,
       overviewBtn,
       ui.aiBtn,
@@ -1174,7 +1222,9 @@
     ui.panel.appendChild(ui.viewport);
     ui.panel.appendChild(ui.stash);
     ui.panel.appendChild(ui.toasts);
+    ui.nodeMenu = el('div', { class: 'node-menu hidden', 'data-testid': 'bt-node-menu' });
     root.appendChild(ui.panel);
+    root.appendChild(ui.nodeMenu);
     root.appendChild(ui.pill);
 
     setupPanZoom();
@@ -1197,7 +1247,7 @@
         if (view.autoFocusArmed) {
           view.focusMode = true;
           view.autoFocusArmed = false;
-          showToast('Lots of paths are open — showing just where you are. “Show all” brings everything back.', { key: 'autofocus' });
+          showToast('Lots of paths are open — showing just where you are. “Unfold all” brings everything back.', { key: 'autofocus' });
         }
       } else {
         view.autoFocusArmed = true;
