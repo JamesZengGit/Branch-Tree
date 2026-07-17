@@ -73,6 +73,143 @@
     return na.slice(0, min) === nb.slice(0, min);
   }
 
+  /** Same message? (tolerates assistant meta-stripping variance) */
+  function sameText(node, role, norm) {
+    if (node.role !== role) return false;
+    const old = normalize(node.text);
+    if (old === norm) return true;
+    if (role !== 'assistant') return false;
+    if (Math.min(old.length, norm.length) < 24) return false;
+    return old.endsWith(norm) || norm.endsWith(old);
+  }
+
+  /** How many of `messages` (from index 0) match walking down from `startId`. */
+  function matchRunFrom(state, startId, messages) {
+    let run = 0;
+    let cur = state.nodes[startId];
+    while (cur && run < messages.length) {
+      const m = messages[run];
+      if (!sameText(cur, m.role, normalize(m.text))) break;
+      run++;
+      if (run >= messages.length) break;
+      const next = childrenOf(state, cur.id).find((c) =>
+        sameText(c, messages[run].role, normalize(messages[run].text))
+      );
+      if (!next) break;
+      cur = next;
+    }
+    return run;
+  }
+
+  /**
+   * Where does this visible thread belong?
+   *
+   * Sites lazy-load / virtualize long conversations: what's on screen is a
+   * SLICE of the real path (usually the tail), not the whole thing. Walking a
+   * slice from 'root' fabricates a second root chain — the "multiple roots"
+   * corruption. So: if the first visible message isn't a root child, look for
+   * it elsewhere in the tree and anchor there.
+   *
+   * @returns {string} the parentId to integrate the first message under.
+   */
+  function findAnchor(state, messages) {
+    if (messages.length === 0) return 'root';
+    const first = messages[0];
+    const norm = normalize(first.text);
+
+    // Normal case: the thread starts at a known beginning (or the tree is new).
+    const rootKids = childrenOf(state, 'root');
+    if (rootKids.length === 0) return 'root';
+    if (rootKids.some((n) => sameText(n, first.role, norm))) return 'root';
+
+    // The slice starts mid-conversation. Find the best place it continues from:
+    // the candidate whose chain matches the most of what we can see.
+    let best = null;
+    for (const node of Object.values(state.nodes)) {
+      if (!sameText(node, first.role, norm)) continue;
+      const run = matchRunFrom(state, node.id, messages);
+      if (!best || run > best.run) best = { node, run };
+    }
+    if (best) return best.node.parentId;
+
+    // Unknown fragment (first time seeing this part). Let it land under root
+    // for now; stitchFragments() merges it once the connecting turns appear.
+    return 'root';
+  }
+
+  /**
+   * Merge duplicate chains created by out-of-order slices.
+   *
+   * A fragment captured before its parent turns were visible sits under 'root'.
+   * Once the fuller thread arrives, the same message exists twice: once as that
+   * orphan root child, once in its rightful place. Fold the orphan into the
+   * real node (re-parenting its children) and delete it.
+   *
+   * A genuine root sibling (the user edited the FIRST message) is never merged,
+   * because its text exists nowhere deeper in the tree.
+   * @returns {boolean} whether anything was merged.
+   */
+  function stitchFragments(state) {
+    let merged = false;
+    let again = true;
+    while (again) {
+      again = false;
+      for (const orphan of childrenOf(state, 'root')) {
+        const norm = normalize(orphan.text);
+        // Is this same message also present deeper in the tree?
+        const twin = Object.values(state.nodes).find(
+          (n) =>
+            n.id !== orphan.id &&
+            n.parentId !== 'root' &&
+            sameText(n, orphan.role, norm) &&
+            !isDescendantOf(state, n.id, orphan.id)
+        );
+        if (!twin || !safeToMerge(state, orphan, twin)) continue;
+        absorb(state, orphan, twin);
+        again = true;
+        merged = true;
+        break;
+      }
+    }
+    if (merged) state.activePath = (state.activePath || []).filter((id) => state.nodes[id]);
+    return merged;
+  }
+
+  /**
+   * Guard against eating a REAL first message that merely repeats later on
+   * ("ok", "yes", "continue"). A root child is only treated as a stray
+   * fragment when the evidence is strong: distinctive text, or a continuation
+   * that also matches the twin's.
+   */
+  function safeToMerge(state, orphan, twin) {
+    if (normalize(orphan.text).length >= 40) return true; // distinctive enough
+    const oKids = childrenOf(state, orphan.id);
+    if (oKids.length === 0) return false; // short and alone — too ambiguous
+    const tKids = childrenOf(state, twin.id);
+    return oKids.some((o) => tKids.some((t) => sameText(t, o.role, normalize(o.text))));
+  }
+
+  const isDescendantOf = (state, id, ancestorId) => {
+    let cur = state.nodes[id];
+    while (cur) {
+      if (cur.parentId === ancestorId) return true;
+      cur = state.nodes[cur.parentId];
+    }
+    return false;
+  };
+
+  /** Fold `dup`'s subtree into `keep` (same message), then delete `dup`. */
+  function absorb(state, dup, keep) {
+    for (const child of childrenOf(state, dup.id)) {
+      const twin = childrenOf(state, keep.id).find((c) =>
+        sameText(c, child.role, normalize(child.text))
+      );
+      if (twin) absorb(state, child, twin); // identical continuation — merge deeper
+      else child.parentId = keep.id; // genuinely different continuation — reattach
+    }
+    delete state.nodes[dup.id];
+  }
+
   /**
    * Merge a snapshot (array of {role, text}) into the tree.
    * Mutates `state`; sets `state.activePath`.
@@ -80,13 +217,26 @@
    */
   function integrateSnapshot(state, messages) {
     const dirty = [];
-    let parentId = 'root';
-    const path = [];
+    const clean = messages.filter(
+      (m) => normalize(m.text) && !isTransient(m.role, normalize(m.text))
+    );
+    // Anchor the slice instead of assuming it starts at the conversation's top.
+    let parentId = findAnchor(state, clean);
+    const anchorPath = [];
+    if (parentId !== 'root') {
+      // The visible slice continues an existing chain — record the hidden part
+      // above it so activePath stays a true root→leaf path.
+      let cur = state.nodes[parentId];
+      while (cur) {
+        anchorPath.unshift(cur.id);
+        cur = state.nodes[cur.parentId];
+      }
+    }
+    const path = [...anchorPath];
 
-    for (let i = 0; i < messages.length; i++) {
-      const msg = messages[i];
+    for (let i = 0; i < clean.length; i++) {
+      const msg = clean[i];
       const norm = normalize(msg.text);
-      if (!norm || isTransient(msg.role, norm)) continue;
 
       const siblings = childrenOf(state, parentId).filter((n) => n.role === msg.role);
       let node = siblings.find((n) => normalize(n.text) === norm);
@@ -109,7 +259,7 @@
 
       // A still-streaming assistant reply grows between snapshots; match it to
       // the sibling it extends instead of creating a bogus branch per snapshot.
-      if (!node && msg.role === 'assistant' && i === messages.length - 1) {
+      if (!node && msg.role === 'assistant' && i === clean.length - 1) {
         node = siblings.find((n) => isStreamingUpdate(n.text, msg.text));
         if (node && norm.length > normalize(node.text).length) {
           node.text = msg.text;
@@ -135,7 +285,12 @@
     }
 
     state.activePath = path;
-    return dirty;
+    // A slice seen before its parents may have landed under 'root' earlier —
+    // now that more of the thread is known, fold those fragments into place.
+    if (stitchFragments(state)) {
+      state.activePath = path.filter((id) => state.nodes[id]);
+    }
+    return dirty.filter((id) => state.nodes[id]);
   }
 
   // Platforms whose threads strictly alternate user → assistant. On these, any
@@ -243,6 +398,8 @@
     descendantIds,
     isLeaf,
     integrateSnapshot,
+    stitchFragments,
+    findAnchor,
     violatesAlternation,
     pruneArtifacts,
     stashBranch,

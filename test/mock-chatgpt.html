@@ -184,6 +184,30 @@
         await renderThread({ progressive: true, stepMs: 300 });
       },
 
+      // Real ChatGPT lazy-loads / virtualizes a long conversation: reopening
+      // one renders only the TAIL, earlier turns arrive as you scroll up, and
+      // turns can be dropped again. Render only path[start..end) to simulate
+      // whichever slice is currently mounted.
+      async showSlice(start, end, { stepMs = 0 } = {}) {
+        const run = ++renderRun;
+        threadEl.innerHTML = '';
+        for (const node of currentPath().slice(start, end)) {
+          if (run !== renderRun) return;
+          renderTurn(node);
+          if (stepMs) await sleep(stepMs);
+        }
+      },
+
+      // Build a long conversation straight into the internal tree, without
+      // streaming each turn (fast setup for lazy-load tests).
+      buildLong(exchanges, tag = 'topic') {
+        for (let i = 1; i <= exchanges; i++) {
+          makeNode('user', `${tag} question number ${i} about the project`, currentLeaf());
+          makeNode('assistant', `${tag} answer number ${i} with some detail about it`, currentLeaf());
+        }
+        return currentPath().length;
+      },
+
       // Capture the visible thread so tests can assert against it.
       snapshotThread() {
         return [...document.querySelectorAll('[data-message-author-role]')].map((el) => ({

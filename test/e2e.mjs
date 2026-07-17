@@ -881,6 +881,91 @@ async function main() {
       `flag: ${flagged}`);
     await sw.evaluate(() => chrome.storage.local.remove('bt:skipReload'));
 
+    // ---- 13. Long conversations that lazy-load (the production bug) --------
+    // Real ChatGPT renders only the TAIL of a long chat when you open it, and
+    // mounts earlier turns as you scroll up. A snapshot is therefore a SLICE of
+    // the path, not the whole path — integrating it from the root fabricates a
+    // second root chain ("multiple roots", branches wired to unrelated ones).
+    console.log('\n[13] Lazy-loaded long conversation must not fabricate roots');
+    const LAZY_KEY = 'bt:conv:chatgpt:' + encodeURIComponent('/c/lazy-chat');
+    const lazy = await browser.newPage();
+    await lazy.goto(`http://localhost:${PORT}/c/lazy-chat`, { waitUntil: 'networkidle2' });
+    await lazy.waitForFunction(() => window.sim, { timeout: 5000 });
+    const getLazy = async () =>
+      (await sw.evaluate((k) => chrome.storage.local.get(k), LAZY_KEY))[LAZY_KEY] || null;
+    const waitLazy = async (pred, label, ms = 25000) => {
+      const start = Date.now();
+      while (Date.now() - start < ms) {
+        const c = await getLazy();
+        if (c && pred(c)) return c;
+        await sleep(500);
+      }
+      return await getLazy();
+    };
+    const rootsOf = (c) => Object.values(c.nodes).filter((n) => n.parentId === 'root');
+    const forksIn = (c) => {
+      const byParent = {};
+      for (const n of Object.values(c.nodes)) byParent[n.parentId] = (byParent[n.parentId] || 0) + 1;
+      return Object.values(byParent).filter((k) => k > 1).length;
+    };
+
+    // A 5-exchange conversation exists on the site, but only the tail is mounted.
+    await lazy.evaluate(() => {
+      window.sim.buildLong(5, 'roadmap');
+      return window.sim.showSlice(6, 10); // last 4 turns only — like reopening it
+    });
+    let lz = await waitLazy((c) => Object.keys(c.nodes).length >= 4, 'tail slice captured');
+    check('tail-only slice is captured', lz && Object.keys(lz.nodes).length >= 4,
+      `nodes ${lz ? Object.keys(lz.nodes).length : 0}`);
+
+    // Now the user scrolls to the top: the whole thread mounts.
+    await lazy.evaluate(() => window.sim.showSlice(0, 10));
+    lz = await waitLazy((c) => Object.keys(c.nodes).length >= 10, 'full thread captured');
+    check('after scrolling up, the full thread is captured',
+      lz && Object.keys(lz.nodes).length >= 10, `nodes ${lz ? Object.keys(lz.nodes).length : 0}`);
+    check('the conversation still has exactly ONE root (no fabricated roots)',
+      rootsOf(lz).length === 1, `roots: ${rootsOf(lz).length}`);
+    check('no duplicated turns — the tree is the 10 real messages',
+      Object.keys(lz.nodes).length === 10, `nodes ${Object.keys(lz.nodes).length}`);
+    check('a linear chat stays linear (no phantom branches)', forksIn(lz) === 0,
+      `forks ${forksIn(lz)}`);
+
+    // Virtualization can drop turns again (scroll back down) — still no new root.
+    await lazy.evaluate(() => window.sim.showSlice(4, 10));
+    await sleep(3000);
+    lz = await getLazy();
+    check('a later partial slice does not fabricate another root',
+      rootsOf(lz).length === 1 && Object.keys(lz.nodes).length === 10,
+      `roots ${rootsOf(lz).length}, nodes ${Object.keys(lz.nodes).length}`);
+    await lazy.close();
+
+    // 13b. The stitcher must not eat a REAL first message that repeats later.
+    console.log('\n[13b] A short first message repeated later is not swallowed');
+    const REP_KEY = 'bt:conv:chatgpt:' + encodeURIComponent('/c/repeat-chat');
+    const rep = await browser.newPage();
+    await rep.goto(`http://localhost:${PORT}/c/repeat-chat`, { waitUntil: 'networkidle2' });
+    await rep.waitForFunction(() => window.sim, { timeout: 5000 });
+    await rep.evaluate(async () => {
+      await window.sim.send('ok', 'Sure — what would you like to do first?', { thinkMs: 200 });
+      await window.sim.send('Tell me about pasta shapes for a thick sauce', 'Rigatoni and paccheri hold thick sauces best.', { thinkMs: 200 });
+      await window.sim.send('ok', 'Great — anything else you want to cover?', { thinkMs: 200 });
+    });
+    const getRep = async () =>
+      (await sw.evaluate((k) => chrome.storage.local.get(k), REP_KEY))[REP_KEY] || null;
+    let rc = null;
+    for (let i = 0; i < 40; i++) {
+      rc = await getRep();
+      if (rc && Object.keys(rc.nodes).length >= 6) break;
+      await sleep(500);
+    }
+    check('a repeated short first message keeps the chat intact (6 nodes, 1 root, linear)',
+      rc && Object.keys(rc.nodes).length === 6 &&
+        Object.values(rc.nodes).filter((n) => n.parentId === 'root').length === 1 &&
+        forksIn(rc) === 0,
+      rc ? `nodes ${Object.keys(rc.nodes).length}, roots ${Object.values(rc.nodes).filter((n) => n.parentId === 'root').length}, forks ${forksIn(rc)}` : 'no conv');
+    await rep.close();
+    await page.bringToFront();
+
     console.log('  📸 screenshots → test/artifacts/focus-fold.png, final-overlay.png');
   } finally {
     await browser.close();

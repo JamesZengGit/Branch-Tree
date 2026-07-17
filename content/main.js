@@ -48,6 +48,13 @@
     } catch {
       state = freshState();
     }
+    // Trees saved before slice-anchoring existed can hold fabricated roots and
+    // duplicated chains (a lazy-loaded thread integrated from the top). Fold
+    // those fragments back together on load, once, and save the repair.
+    if (tree.stitchFragments(state)) {
+      persist();
+      overlay.showToast('Tidied up this map — some duplicated branches were merged back together.');
+    }
   }
 
   let persistTimer = null;
